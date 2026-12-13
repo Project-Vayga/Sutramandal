@@ -51,18 +51,19 @@ import type {
   TextAlign,
   VerticalAlign,
 } from './types';
-import { ensureRemoteOAuthConfig, MandalaSealIcon, yantraAuth } from './yantraClient';
-import { exportPrintWithSeparateAppendix } from './printAppendix';
 import {
-  loadLocalEncryptedVault,
-  type VaultKeyConfig,
-} from './aiVault';
+  ensureRemoteOAuthConfig,
+  getMandalaRunnableModels,
+  loadMandalaStageAssignments,
+  MandalaSealIcon,
+  yantraAuth,
+  yantraVault,
+} from './yantraClient';
+import { exportPrintWithSeparateAppendix } from './printAppendix';
 import { KeyVaultModal } from './KeyVaultModal';
 import {
   aiBuildSmartTree,
   aiScanDocumentForTopics,
-  fetchKoshModels,
-  type KoshModelOption,
   type ScannedSectionMatch,
 } from './guidedImport';
 
@@ -264,13 +265,12 @@ export default function App() {
   const [docTopicQuery, setDocTopicQuery] = useState('');
   const [docMatches, setDocMatches] = useState<ScannedSectionMatch[]>([]);
   const [docStep, setDocStep] = useState<'input' | 'confirm'>('input');
-  const [koshModels, setKoshModels] = useState<KoshModelOption[]>([]);
-  const [selectedKoshModel, setSelectedKoshModel] = useState<string>('google/gemini-2.5-flash');
+  const [selectedScanModel, setSelectedScanModel] = useState<string>('');
   const [docBusy, setDocBusy] = useState<string | null>(null);
   const [docAiError, setDocAiError] = useState<string | null>(null);
 
-  // Yantra Key Vault State (Dedicated Saar-style Modal)
-  const [vaultConfig, setVaultConfig] = useState<VaultKeyConfig | null>(null);
+  // Yantra SDK Key Vault & Kosh Model Registry State (Exact Saar Pattern)
+  const [vaultTick, setVaultTick] = useState<number>(0);
   const [keyVaultModalOpen, setKeyVaultModalOpen] = useState<boolean>(false);
 
   // Unified Cloud Vault Modal (Google Drive + OneDrive via YantraAuth)
@@ -525,16 +525,12 @@ export default function App() {
     };
   }, [authReady, offlineMode, resizeCanvas]);
 
-  // Hydrate shared OAuth config & Kosh model registry + track online/offline state
+  // Hydrate shared OAuth config & Kosh model catalog via Yantra SDK VaultManager
   useEffect(() => {
     void ensureRemoteOAuthConfig();
-    void fetchKoshModels().then((models) => {
-      setKoshModels(models);
-      if (models.length) setSelectedKoshModel(models[0].id);
-    });
-    void loadLocalEncryptedVault().then((cfg) => {
-      if (cfg) setVaultConfig(cfg);
-    });
+    void yantraVault.fetchGlobalCatalog(false).then(() => {
+      setVaultTick((t) => t + 1);
+    }).catch(() => {});
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
     window.addEventListener('online', onOnline);
@@ -1288,7 +1284,7 @@ export default function App() {
     setDocFileStatus('Supports .md, .txt, .docx, and 200+ page .pdf (Full Document)');
   }, []);
 
-  // Pass 1: Online-Only AI Semantic Scan via Vault + Kosh
+  // Pass 1: Online-Only AI Semantic Scan via Yantra SDK VaultManager + Kosh
   const handleScanDocument = useCallback(async () => {
     setDocAiError(null);
     if (!isOnline) {
@@ -1299,9 +1295,12 @@ export default function App() {
       setDocAiError('Upload a document or paste text first.');
       return;
     }
-    if (!vaultConfig) {
+    const runnable = getMandalaRunnableModels();
+    const assigned = loadMandalaStageAssignments();
+    const scanModelId = selectedScanModel || assigned.scan?.modelId || runnable[0]?.model.id || '';
+    if (!scanModelId) {
       setKeyVaultModalOpen(true);
-      setDocAiError('Connect your Yantra Vault or enter an API key to run the AI model.');
+      setDocAiError('No runnable Kosh model available. Unlock your Key Vault and enable a keyed model in Kosh.');
       return;
     }
     setDocBusy('Starting AI semantic scan…');
@@ -1309,8 +1308,7 @@ export default function App() {
       const found = await aiScanDocumentForTopics(
         docSourceText,
         docTopicQuery,
-        selectedKoshModel,
-        vaultConfig,
+        scanModelId,
         (msg) => setDocBusy(msg)
       );
       setDocMatches(found);
@@ -1323,7 +1321,7 @@ export default function App() {
     } finally {
       setDocBusy(null);
     }
-  }, [docSourceText, docTopicQuery, isOnline, selectedKoshModel, vaultConfig]);
+  }, [docSourceText, docTopicQuery, isOnline, selectedScanModel]);
 
   // Pass 2: Online-Only AI Content Tree -> Smart Mindmap (with Summarized Descriptions & Page References)
   const handleRunDocImport = useCallback(async () => {
@@ -1332,9 +1330,13 @@ export default function App() {
       setDocAiError('Internet connection required for the AI model to analyze documents.');
       return;
     }
-    if (!vaultConfig) {
+    const runnable = getMandalaRunnableModels();
+    const assigned = loadMandalaStageAssignments();
+    const synthModelId =
+      assigned.synthesize?.modelId || selectedScanModel || assigned.scan?.modelId || runnable[0]?.model.id || '';
+    if (!synthModelId) {
       setKeyVaultModalOpen(true);
-      setDocAiError('Connect your Yantra Vault or enter an API key to build the AI mindmap.');
+      setDocAiError('No runnable Kosh model available. Unlock your Key Vault and assign a model in Process Allocation.');
       return;
     }
     const confirmed = docMatches.filter((m) => m.confirmed);
@@ -1363,8 +1365,7 @@ export default function App() {
           const nodes = await aiBuildSmartTree(
             topic,
             items,
-            selectedKoshModel,
-            vaultConfig,
+            synthModelId,
             s.palette,
             docAutoFold
           );
@@ -1410,8 +1411,7 @@ export default function App() {
       const generated = await aiBuildSmartTree(
         rootTopic,
         confirmed,
-        selectedKoshModel,
-        vaultConfig,
+        synthModelId,
         s.palette,
         docAutoFold
       );
@@ -1452,6 +1452,7 @@ export default function App() {
     }
   }, [
     archiveToRecents,
+    closeDocModal,
     docAutoFold,
     docMatches,
     docTargetMode,
@@ -1460,10 +1461,9 @@ export default function App() {
     isOnline,
     persistState,
     pushHistory,
-    selectedKoshModel,
+    selectedScanModel,
     switchWorkbookTab,
     updateHiddenArtifacts,
-    vaultConfig,
   ]);
 
   // Pointer & Gesture Event Handlers (Strict Node vs Pan vs Multitouch + Long-Press)
@@ -1808,6 +1808,10 @@ export default function App() {
   const selected = getSelectedItem();
   const session = yantraAuth.getSession();
   const activeCloudProv = getActiveCloudProvider();
+  const runnableModels = getMandalaRunnableModels();
+  const stageAssignments = loadMandalaStageAssignments();
+  const vaultUnlocked = runnableModels.length > 0;
+  void vaultTick;
 
   // Compute Floating Context Bar Position (only when revealed via long-press or right-click)
   let ctxBarStyle: React.CSSProperties | null = null;
@@ -1888,10 +1892,10 @@ export default function App() {
           </button>
           <button
             className="btn"
-            title={vaultConfig ? `Key Vault Unlocked (${vaultConfig.provider.toUpperCase()})` : 'Open Key Vault'}
+            title={vaultUnlocked ? `Key Vault & Kosh Ready (${runnableModels.length} models)` : 'Open Key Vault & Kosh Models'}
             onClick={() => setKeyVaultModalOpen(true)}
           >
-            {vaultConfig ? '🔓 Vault' : '🔑 Vault'}
+            {vaultUnlocked ? `🔓 Keys (${runnableModels.length})` : '🔑 Keys'}
           </button>
 
           {/* Insert Menu */}
@@ -2328,18 +2332,18 @@ export default function App() {
               </div>
             )}
 
-            {/* Clean Single-Line Yantra Key Vault Status Strip */}
+            {/* Clean Single-Line Yantra Key Vault & Kosh Status Strip */}
             <div className="folder-bar" style={{ flexWrap: 'wrap', gap: 8 }}>
               <div>
-                <span className="file-meta">AI Credentials (Yantra Key Vault)</span>
+                <span className="file-meta">Yantra Key Vault &amp; Kosh Process Models</span>
                 <strong style={{ fontSize: 12.5 }}>
-                  {vaultConfig
-                    ? `🔓 Unlocked · ${vaultConfig.provider.toUpperCase()}`
-                    : '🔒 Vault Locked — Unlock Key Vault to Run AI'}
+                  {vaultUnlocked
+                    ? `🔓 Ready · ${runnableModels.length} Runnable Model(s)`
+                    : '🔒 Locked — Unlock Key Vault & Select Kosh Models'}
                 </strong>
               </div>
               <button className="btn btn-ink" onClick={() => setKeyVaultModalOpen(true)}>
-                {vaultConfig ? '🔑 Manage Vault' : '🔑 Unlock Key Vault'}
+                🔑 Keys &amp; Models
               </button>
             </div>
 
@@ -2394,13 +2398,19 @@ export default function App() {
               />
               <select
                 className="palette-select"
-                style={{ maxWidth: 230 }}
-                value={selectedKoshModel}
-                onChange={(e) => setSelectedKoshModel(e.target.value)}
+                style={{ maxWidth: 240 }}
+                value={selectedScanModel || stageAssignments.scan?.modelId || runnableModels[0]?.model.id || ''}
+                onChange={(e) => setSelectedScanModel(e.target.value)}
               >
-                {koshModels.map((m) => (
-                  <option key={m.id} value={m.id}>{m.label}</option>
-                ))}
+                {runnableModels.length === 0 ? (
+                  <option value="">Unlock Vault &amp; Select Models…</option>
+                ) : (
+                  runnableModels.map((rm) => (
+                    <option key={`${rm.labId}::${rm.model.id}`} value={rm.model.id}>
+                      {rm.model.label || rm.model.id} ({rm.labName})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
@@ -2483,12 +2493,10 @@ export default function App() {
         </div>
       )}
 
-      {/* Dedicated Saar-Style Key Vault Modal */}
+      {/* Exact Saar-Style SDK KeyVaultUnlockModal + Kosh ModelRegistryPanel + Process Allocation */}
       <KeyVaultModal
         open={keyVaultModalOpen}
-        isOnline={isOnline}
-        vaultConfig={vaultConfig}
-        onVaultUpdated={(cfg) => setVaultConfig(cfg)}
+        onVaultStateChange={() => setVaultTick((t) => t + 1)}
         onClose={() => setKeyVaultModalOpen(false)}
       />
 

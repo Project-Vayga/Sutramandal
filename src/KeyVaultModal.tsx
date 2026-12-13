@@ -1,205 +1,171 @@
 import React, { useState } from 'react';
 import {
-  clearLocalEncryptedVault,
-  inferProviderFromKey,
-  loadKeyFromCloudYantraVault,
-  saveLocalEncryptedVault,
-  type AIProviderId,
-  type VaultKeyConfig,
-} from './aiVault';
+  KeyVaultUnlockModal,
+  ModelRegistryPanel,
+} from '@project-yantra/yantra-sdk';
+import {
+  getMandalaRunnableModels,
+  loadMandalaStageAssignments,
+  saveMandalaStageAssignments,
+  yantraAuth,
+  yantraVault,
+  type MandalaStage,
+} from './yantraClient';
 
 export interface KeyVaultModalProps {
   open: boolean;
-  isOnline: boolean;
-  vaultConfig: VaultKeyConfig | null;
-  onVaultUpdated: (cfg: VaultKeyConfig | null) => void;
+  onVaultStateChange: () => void;
   onClose: () => void;
 }
 
 export const KeyVaultModal: React.FC<KeyVaultModalProps> = ({
   open,
-  isOnline,
-  vaultConfig,
-  onVaultUpdated,
+  onVaultStateChange,
   onClose,
 }) => {
-  const [passphrase, setPassphrase] = useState('');
-  const [provider, setProvider] = useState<AIProviderId>(vaultConfig?.provider || 'openrouter');
-  const [apiKey, setApiKey] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'vault' | 'models' | 'process'>('vault');
+  const [tick, setTick] = useState(0);
 
   if (!open) return null;
 
-  const handleUnlockCloud = async () => {
-    setBusy(true);
-    setErrorMsg(null);
-    setStatusMsg(null);
-    try {
-      const cfg = await loadKeyFromCloudYantraVault(passphrase);
-      if (cfg) {
-        await saveLocalEncryptedVault(cfg);
-        onVaultUpdated(cfg);
-        setPassphrase('');
-        setStatusMsg(`Unlocked ${cfg.provider.toUpperCase()} key from Cloud .yantra-vault.`);
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not unlock Cloud Yantra Vault.');
-    } finally {
-      setBusy(false);
-    }
-  };
+  // Tab 1: Exact SDK KeyVaultUnlockModal (Google Drive / OneDrive scan, folder picker, decoupled passphrase)
+  if (activeTab === 'vault') {
+    return (
+      <div style={{ position: 'relative', zIndex: 5000 }}>
+        <KeyVaultUnlockModal
+          isOpen={true}
+          auth={yantraAuth}
+          vaultManager={yantraVault}
+          reason="Unlock your Key Vault to enable Kosh AI models in Mandala"
+          onUnlocked={() => {
+            setTick((t) => t + 1);
+            onVaultStateChange();
+          }}
+          onVaultStateChange={() => {
+            setTick((t) => t + 1);
+            onVaultStateChange();
+          }}
+          onClose={onClose}
+        />
+        <div
+          style={{
+            position: 'fixed',
+            bottom: 18,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 9999,
+            display: 'flex',
+            gap: 8,
+            background: 'var(--surface-bg, #FAF8F4)',
+            border: '1px solid var(--stone-border, #D5CBB8)',
+            borderRadius: 999,
+            padding: '6px 12px',
+            boxShadow: '0 8px 24px rgba(0,0,0,0.2)',
+          }}
+        >
+          <button className="btn btn-ink" onClick={() => setActiveTab('vault')}>1. Key Vault</button>
+          <button className="btn" onClick={() => setActiveTab('models')}>2. Kosh Models</button>
+          <button className="btn" onClick={() => setActiveTab('process')}>3. Process Allocation</button>
+        </div>
+      </div>
+    );
+  }
 
-  const handleSaveKey = async () => {
-    const trimmed = apiKey.trim();
-    if (!trimmed) {
-      setErrorMsg('Please enter an API key.');
-      return;
-    }
-    setBusy(true);
-    setErrorMsg(null);
-    setStatusMsg(null);
-    try {
-      const cfg: VaultKeyConfig = {
-        provider: provider || inferProviderFromKey(trimmed),
-        apiKey: trimmed,
-      };
-      await saveLocalEncryptedVault(cfg);
-      onVaultUpdated(cfg);
-      setApiKey('');
-      setStatusMsg(`Saved encrypted ${cfg.provider.toUpperCase()} key to local vault.`);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not save encrypted key.');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const runnableModels = getMandalaRunnableModels();
+  const assignments = loadMandalaStageAssignments();
+  const stages: Array<{ id: MandalaStage; label: string; desc: string }> = [
+    {
+      id: 'scan',
+      label: '01 · Document Semantic Scan',
+      desc: 'Scans 200+ page documents to locate conceptual sections & page numbers',
+    },
+    {
+      id: 'synthesize',
+      label: '02 · Mindmap Tree & Summary Synthesis',
+      desc: 'Builds short conceptual node titles + summarized descriptions with page citations',
+    },
+  ];
 
-  const handleLock = () => {
-    clearLocalEncryptedVault();
-    onVaultUpdated(null);
-    setStatusMsg('Vault locked and cleared from this device.');
-    setErrorMsg(null);
+  const handleAssign = (stage: MandalaStage, encoded: string) => {
+    if (!encoded) return;
+    const [labId, ...rest] = encoded.split('::');
+    const modelId = rest.join('::');
+    const next = { ...assignments, [stage]: { labId, modelId } };
+    saveMandalaStageAssignments(next);
+    setTick((t) => t + 1);
+    onVaultStateChange();
   };
 
   return (
-    <div className="modal-backdrop" onClick={() => !busy && onClose()}>
-      <div className="modal-card" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        className="modal-card"
+        style={{ maxWidth: 760, maxHeight: '88vh', overflowY: 'auto' }}
+        onClick={(e) => e.stopPropagation()}
+        data-tick={tick}
+      >
         <div className="modal-header">
-          <span className="modal-title">🔑 Key Vault (Yantra)</span>
-          <button className="btn" disabled={busy} onClick={onClose}>✕</button>
+          <span className="modal-title">Keys, Kosh Models &amp; Process Allocation</span>
+          <button className="btn" onClick={onClose}>✕</button>
         </div>
 
-        <div className="folder-bar">
-          <div>
-            <span className="file-meta">Vault Status</span>
-            <strong style={{ fontSize: 13 }}>
-              {vaultConfig
-                ? `🔓 Unlocked · ${vaultConfig.provider.toUpperCase()} Ready`
-                : '🔒 Locked · No Active API Key'}
-            </strong>
-          </div>
-          {vaultConfig && (
-            <button className="btn" disabled={busy} onClick={handleLock}>
-              Lock Vault
-            </button>
-          )}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button className="btn" onClick={() => setActiveTab('vault')}>1. Key Vault (Drive / OneDrive)</button>
+          <button className={`btn ${activeTab === 'models' ? 'btn-ink' : ''}`} onClick={() => setActiveTab('models')}>2. Kosh Model Registry</button>
+          <button className={`btn ${activeTab === 'process' ? 'btn-ink' : ''}`} onClick={() => setActiveTab('process')}>3. Process Allocation</button>
         </div>
 
-        <div
-          style={{
-            border: '1px solid var(--stone-border, #D5CBB8)',
-            borderRadius: 8,
-            padding: 12,
-            background: 'var(--canvas-bg, #F3EFE6)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 10,
-          }}
-        >
-          <strong style={{ fontSize: 13 }}>1. Unlock Cloud .yantra-vault (Google Drive / OneDrive)</strong>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <input
-              type="password"
-              className="text-input"
-              style={{ flex: 1, minWidth: 180 }}
-              value={passphrase}
-              onChange={(e) => setPassphrase(e.target.value)}
-              placeholder="Vault passphrase (if encrypted)"
-            />
-            <button
-              className="btn btn-ink"
-              disabled={busy || !isOnline}
-              onClick={() => void handleUnlockCloud()}
-            >
-              ☁ Unlock Cloud Vault
-            </button>
-          </div>
-        </div>
-
-        <div
-          style={{
-            border: '1px solid var(--stone-border, #D5CBB8)',
-            borderRadius: 8,
-            padding: 12,
-            background: 'var(--canvas-bg, #F3EFE6)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 10,
-          }}
-        >
-          <strong style={{ fontSize: 13 }}>2. Or Save Provider API Key (Encrypted Locally)</strong>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <select
-              className="palette-select"
-              style={{ width: 140 }}
-              value={provider}
-              onChange={(e) => setProvider(e.target.value as AIProviderId)}
-            >
-              <option value="openrouter">OpenRouter</option>
-              <option value="gemini">Google Gemini</option>
-              <option value="anthropic">Anthropic Claude</option>
-              <option value="openai">OpenAI</option>
-            </select>
-            <input
-              type="password"
-              className="text-input"
-              style={{ flex: 1, minWidth: 180 }}
-              value={apiKey}
-              onChange={(e) => {
-                const v = e.target.value;
-                setApiKey(v);
-                if (v.trim().length > 6) setProvider(inferProviderFromKey(v));
-              }}
-              placeholder="Paste API key…"
-            />
-            <button
-              className="btn btn-primary"
-              disabled={busy}
-              onClick={() => void handleSaveKey()}
-            >
-              Save Key
-            </button>
-          </div>
-        </div>
-
-        {statusMsg && (
-          <div style={{ padding: '8px 10px', borderRadius: 6, background: 'rgba(74,107,93,0.12)', border: '1px solid #4A6B5D', color: '#2F4A3E', fontSize: 12.5 }}>
-            ✓ {statusMsg}
-          </div>
-        )}
-
-        {errorMsg && (
-          <div style={{ padding: '8px 10px', borderRadius: 6, background: 'rgba(200,75,49,0.1)', border: '1px solid var(--brand-coral)', color: '#8E2D1E', fontSize: 12.5 }}>
-            {errorMsg}
+        {activeTab === 'models' ? (
+          <ModelRegistryPanel
+            vaultManager={yantraVault}
+            onRegistryChange={() => {
+              setTick((t) => t + 1);
+              onVaultStateChange();
+            }}
+          />
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {runnableModels.length === 0 ? (
+              <div className="folder-bar" style={{ borderColor: 'var(--brand-coral)', color: '#8E2D1E' }}>
+                <div>
+                  <strong style={{ fontSize: 13 }}>No runnable models yet.</strong>
+                  <span className="file-meta" style={{ display: 'block' }}>
+                    Unlock your Key Vault in Tab 1 and enable at least one keyed model in Tab 2 (Kosh Model Registry).
+                  </span>
+                </div>
+              </div>
+            ) : (
+              stages.map((st) => {
+                const curr = assignments[st.id];
+                const currVal = curr ? `${curr.labId}::${curr.modelId}` : '';
+                return (
+                  <div key={st.id} className="folder-bar" style={{ flexWrap: 'wrap', gap: 10 }}>
+                    <div style={{ flex: 1, minWidth: 220 }}>
+                      <strong style={{ fontSize: 13.5 }}>{st.label}</strong>
+                      <span className="file-meta" style={{ display: 'block' }}>{st.desc}</span>
+                    </div>
+                    <select
+                      className="palette-select"
+                      style={{ minWidth: 240 }}
+                      value={currVal}
+                      onChange={(e) => handleAssign(st.id, e.target.value)}
+                    >
+                      <option value="">-- Select Runnable Model --</option>
+                      {runnableModels.map((rm) => (
+                        <option key={`${rm.labId}::${rm.model.id}`} value={`${rm.labId}::${rm.model.id}`}>
+                          {rm.model.label || rm.model.id} ({rm.labName})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              })
+            )}
           </div>
         )}
 
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <button className="btn btn-ink" disabled={busy} onClick={onClose}>
-            Done
-          </button>
+          <button className="btn btn-ink" onClick={onClose}>Done</button>
         </div>
       </div>
     </div>

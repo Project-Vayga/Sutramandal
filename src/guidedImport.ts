@@ -1,7 +1,7 @@
-import { callKoshAIModel, type VaultKeyConfig } from './aiVault';
 import { normalizeNode } from './layoutEngine';
 import { getPalette } from './palettes';
 import type { MindmapNode, PaletteKey } from './types';
+import { yantraModelApi, yantraVault } from './yantraClient';
 
 export interface ScannedSectionMatch {
   id: string;
@@ -13,66 +13,11 @@ export interface ScannedSectionMatch {
   confirmed: boolean;
 }
 
-export interface KoshModelOption {
-  id: string;
-  label: string;
-  provider: string;
-}
-
 interface AITreeNode {
   title: string;
   summary: string;
   pages?: string;
   children?: AITreeNode[];
-}
-
-const KOSH_MODELS_URL = 'https://project-yantra.github.io/yantra-kosh/global-models.json';
-const KOSH_CACHE_KEY = 'mandala_kosh_models_v2';
-
-const DEFAULT_KOSH_MODELS: KoshModelOption[] = [
-  { id: 'google/gemini-2.5-flash', label: 'Gemini 2.5 Flash (Fast & Long Context)', provider: 'google' },
-  { id: 'google/gemini-2.5-pro', label: 'Gemini 2.5 Pro (Deep Synthesis)', provider: 'google' },
-  { id: 'anthropic/claude-sonnet-4', label: 'Claude Sonnet 4 (Structured Analysis)', provider: 'anthropic' },
-  { id: 'openai/gpt-4o', label: 'GPT-4o (General Purpose)', provider: 'openai' },
-];
-
-export async function fetchKoshModels(): Promise<KoshModelOption[]> {
-  try {
-    const res = await fetch(KOSH_MODELS_URL, { cache: 'no-store' });
-    if (res.ok) {
-      const data = (await res.json()) as {
-        models?: Array<{ id?: string; name?: string; provider?: string }>;
-      };
-      const list = (data.models || [])
-        .filter((m) => m.id)
-        .slice(0, 24)
-        .map((m) => ({
-          id: String(m.id),
-          label: `${m.name || m.id} (${m.provider || 'Kosh'})`,
-          provider: String(m.provider || 'kosh'),
-        }));
-      if (list.length) {
-        try {
-          localStorage.setItem(KOSH_CACHE_KEY, JSON.stringify(list));
-        } catch {
-          // ignore
-        }
-        return list;
-      }
-    }
-  } catch {
-    // ignore fetch error; fall back to cached or default Kosh list
-  }
-  try {
-    const cached = localStorage.getItem(KOSH_CACHE_KEY);
-    if (cached) {
-      const parsed = JSON.parse(cached) as KoshModelOption[];
-      if (parsed.length) return parsed;
-    }
-  } catch {
-    // ignore
-  }
-  return DEFAULT_KOSH_MODELS;
 }
 
 function extractJsonObject<T>(raw: string): T {
@@ -94,10 +39,6 @@ function extractJsonObject<T>(raw: string): T {
   }
 }
 
-/**
- * Normalizes common PDF/document page markers into consistent [Page N] tags
- * so the AI model can cite accurate page numbers without using "Page N" as a node title.
- */
 function normalizePageMarkers(rawText: string): string {
   return rawText
     .replace(/^#{1,4}\s*Page\s+(\d+)\b.*$/gim, '\n[Page $1]\n')
@@ -122,20 +63,35 @@ function chunkDocument(text: string, maxChunkChars = 36000): string[] {
   return chunks;
 }
 
-/**
- * Pass 1 (Online AI Only): Semantically scan the document for user-described sections.
- */
-export async function aiScanDocumentForTopics(
-  docText: string,
-  userDescription: string,
-  modelId: string,
-  vault: VaultKeyConfig,
-  onProgress?: (msg: string) => void
-): Promise<ScannedSectionMatch[]> {
+async function runMandalaModel(
+  modelCatalogId: string,
+  systemPrompt: string,
+  userPrompt: string
+): Promise<string> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     throw new Error('Internet connection required for the AI model to analyze documents.');
   }
+  if (!modelCatalogId) {
+    throw new Error('No runnable Kosh model selected. Open 🔑 Vault → Kosh Models & Process Allocation.');
+  }
+  const check = yantraVault.isModelRunnable(modelCatalogId);
+  if (!check.ok) {
+    throw new Error(check.message || `Model "${modelCatalogId}" is not runnable. Unlock your Key Vault first.`);
+  }
+  const res = await yantraModelApi.generateWithMeta({
+    modelCatalogId,
+    systemPrompt,
+    userPrompt,
+  });
+  return res.text;
+}
 
+export async function aiScanDocumentForTopics(
+  docText: string,
+  userDescription: string,
+  modelCatalogId: string,
+  onProgress?: (msg: string) => void
+): Promise<ScannedSectionMatch[]> {
   const chunks = chunkDocument(docText);
   const query =
     userDescription.trim() ||
@@ -156,12 +112,8 @@ CRITICAL RULES:
 
   for (let i = 0; i < chunks.length; i++) {
     onProgress?.(`AI scanning chunk ${i + 1} of ${chunks.length}…`);
-    const userPrompt = `USER REQUEST (what to find):
-${query}
-
-DOCUMENT CHUNK ${i + 1}/${chunks.length}:
-${chunks[i]}`;
-    const raw = await callKoshAIModel(vault, modelId, systemPrompt, userPrompt);
+    const userPrompt = `USER REQUEST (what to find):\n${query}\n\nDOCUMENT CHUNK ${i + 1}/${chunks.length}:\n${chunks[i]}`;
+    const raw = await runMandalaModel(modelCatalogId, systemPrompt, userPrompt);
     const parsed = extractJsonObject<{
       sections?: Array<{
         topic?: string;
@@ -180,9 +132,7 @@ ${chunks[i]}`;
         heading: (sec.heading || 'Key Section').trim(),
         pages: (sec.pages || 'Unnumbered').trim(),
         snippet: (sec.preview || sec.excerpt || '').trim().slice(0, 220),
-        fullText: `${sec.preview || ''}
-${sec.excerpt || ''}
-[Pages: ${sec.pages || 'Unnumbered'}]`.trim(),
+        fullText: `${sec.preview || ''}\n${sec.excerpt || ''}\n[Pages: ${sec.pages || 'Unnumbered'}]`.trim(),
         confirmed: true,
       });
     }
@@ -191,29 +141,15 @@ ${sec.excerpt || ''}
   return allMatches;
 }
 
-/**
- * Pass 2 (Online AI Only): Build a smart conceptual MindmapNode[] tree from confirmed sections.
- * Canvas node text = short 2-6 word conceptual title.
- * On-demand node description (notes) = context-based summary + explicit page number references.
- */
 export async function aiBuildSmartTree(
   topicTitle: string,
   confirmedMatches: ScannedSectionMatch[],
-  modelId: string,
-  vault: VaultKeyConfig,
+  modelCatalogId: string,
   palette: PaletteKey,
   autoFold = true
 ): Promise<MindmapNode[]> {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    throw new Error('Internet connection required for the AI model to analyze documents.');
-  }
-
   const combinedSource = confirmedMatches
-    .map(
-      (m, idx) =>
-        `### Match ${idx + 1}: ${m.heading} (Pages: ${m.pages})
-${m.fullText}`
-    )
+    .map((m, idx) => `### Match ${idx + 1}: ${m.heading} (Pages: ${m.pages})\n${m.fullText}`)
     .join('\n\n')
     .slice(0, 32000);
 
@@ -241,11 +177,8 @@ CRITICAL RULES:
 - Every "pages" field MUST list the exact page numbers from the source excerpts for detailed reference.
 - Create 3 to 7 well-structured primary branches with 2 to 5 focused sub-nodes each where supported by the text.`;
 
-  const userPrompt = `TOPIC / TAB TITLE: ${topicTitle}
-
-CONFIRMED DOCUMENT EXCERPTS:
-${combinedSource}`;
-  const raw = await callKoshAIModel(vault, modelId, systemPrompt, userPrompt);
+  const userPrompt = `TOPIC / TAB TITLE: ${topicTitle}\n\nCONFIRMED DOCUMENT EXCERPTS:\n${combinedSource}`;
+  const raw = await runMandalaModel(modelCatalogId, systemPrompt, userPrompt);
   const parsed = extractJsonObject<{ root?: AITreeNode }>(raw);
   const rootSpec = parsed.root;
   if (!rootSpec || !rootSpec.title) {
@@ -257,9 +190,7 @@ ${combinedSource}`;
   const formatNotes = (summary?: string, pages?: string): string => {
     const cleanSummary = (summary || '').trim();
     const cleanPages = (pages || '').trim();
-    if (cleanSummary && cleanPages) return `${cleanSummary}
-
-References: ${cleanPages}`;
+    if (cleanSummary && cleanPages) return `${cleanSummary}\n\nReferences: ${cleanPages}`;
     if (cleanSummary) return cleanSummary;
     if (cleanPages) return `References: ${cleanPages}`;
     return '';
