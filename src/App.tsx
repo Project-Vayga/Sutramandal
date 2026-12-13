@@ -95,6 +95,24 @@ const CURATED_NODE_COLORS: Array<{ name: string; hex: string }> = [
   { name: 'Charcoal', hex: '#333840' },
 ];
 
+function utf8ToBase64(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+function base64ToUtf8(b64: string): string {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 function serializeMMWithHidden(state: MindmapState, hiddenIds: string[]): string {
   const xml = serializeMindmapToMM(state);
   if (!hiddenIds.length) return xml;
@@ -127,6 +145,76 @@ interface WorkbookTab {
   mm: string;
   cloudFileId?: string | null;
   cloudFileName?: string | null;
+}
+
+/**
+ * Serializes the active map as standard FreeMind .mm XML while embedding all
+ * workbook tabs inside <sm_workbook ... /> when multiple tabs exist so saving
+ * (Local or Cloud) preserves the entire multi-tab workbook in one .mm file.
+ */
+function serializeWorkbookToMM(
+  activeState: MindmapState,
+  activeHiddenIds: string[],
+  tabs: WorkbookTab[]
+): string {
+  const activeSingleMM = serializeMMWithHidden(activeState, activeHiddenIds);
+  const syncedTabs: WorkbookTab[] = tabs.some((t) => t.id === activeState.mapId)
+    ? tabs.map((t) =>
+        t.id === activeState.mapId
+          ? { ...t, title: activeState.mapTitle || t.title, mm: activeSingleMM }
+          : t
+      )
+    : [
+        ...tabs,
+        {
+          id: activeState.mapId,
+          title: activeState.mapTitle || 'Main Map',
+          mm: activeSingleMM,
+        },
+      ];
+
+  if (syncedTabs.length <= 1) return activeSingleMM;
+
+  const payload = utf8ToBase64(
+    JSON.stringify({
+      activeId: activeState.mapId,
+      tabs: syncedTabs.map((t) => ({ id: t.id, title: t.title, mm: t.mm })),
+    })
+  );
+  const wbMarker = `  <sm_workbook activeId="${activeState.mapId}" payload="${payload}" />
+</map>`;
+  if (activeSingleMM.includes('</map>')) {
+    return activeSingleMM.replace(/<\/map>\s*$/, wbMarker);
+  }
+  return activeSingleMM;
+}
+
+function extractWorkbookFromMM(
+  xml: string
+): { activeId: string; tabs: WorkbookTab[] } | null {
+  try {
+    const match = xml.match(/<sm_workbook\s+activeId="([^"]*)"\s+payload="([^"]*)"\s*\/?>/i);
+    if (!match || !match[2]) return null;
+    const decoded = JSON.parse(base64ToUtf8(match[2])) as {
+      activeId?: string;
+      tabs?: Array<{ id?: string; title?: string; mm?: string }>;
+    };
+    if (!decoded || !Array.isArray(decoded.tabs) || decoded.tabs.length === 0) return null;
+    const cleanTabs: WorkbookTab[] = decoded.tabs
+      .filter((t) => t && typeof t.mm === 'string' && t.mm.trim().length > 0)
+      .map((t, idx) => ({
+        id: t.id || `tab_${idx}_${Date.now()}`,
+        title: (t.title || `Tab ${idx + 1}`).trim(),
+        mm: t.mm!,
+      }));
+    if (!cleanTabs.length) return null;
+    return {
+      activeId: decoded.activeId || cleanTabs[0].id,
+      tabs: cleanTabs,
+    };
+  } catch {
+    return null;
+  }
 }
 
 const STORAGE_KEY_WORKBOOK = 'sutramandal_workbook_tabs_v1';
@@ -211,8 +299,9 @@ export default function App() {
   const scanCacheFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const stateRef = useRef<MindmapState>(createInitialState());
-  const historyRef = useRef<string[]>([]);
-  const redoRef = useRef<string[]>([]);
+  const historyByTabRef = useRef<Record<string, string[]>>({});
+  const redoByTabRef = useRef<Record<string, string[]>>({});
+  const [undoToast, setUndoToast] = useState<{ id: number; label: string } | null>(null);
   const rafRef = useRef<number | null>(null);
 
   const [uiTick, setUiTick] = useState(0);
@@ -481,16 +570,25 @@ export default function App() {
       mapTitle: s.mapTitle,
       mapSubtitle: s.mapSubtitle,
       layoutMode: s.layoutMode,
+      selectedId: s.selectedId,
+      selectedType: s.selectedType,
+      hiddenIds: [...hiddenArtifactIdsRef.current],
       nodes: s.nodes,
       stickies: s.stickies,
       sketches: s.sketches,
     });
   };
 
-  const pushHistory = useCallback(() => {
-    historyRef.current.push(snapshot());
-    if (historyRef.current.length > 40) historyRef.current.shift();
-    redoRef.current = [];
+  const pushHistory = useCallback((toastLabel?: string) => {
+    const tabKey = stateRef.current.mapId;
+    const stack = historyByTabRef.current[tabKey] || [];
+    stack.push(snapshot());
+    if (stack.length > 50) stack.shift();
+    historyByTabRef.current[tabKey] = stack;
+    redoByTabRef.current[tabKey] = [];
+    if (toastLabel) {
+      setUndoToast({ id: Date.now(), label: toastLabel });
+    }
   }, []);
 
   const persistState = useCallback(
@@ -669,6 +767,15 @@ export default function App() {
       cancelled = true;
     };
   }, [docModalOpen]);
+
+  // Auto-dismiss post-action Undo pill after 7.5s
+  useEffect(() => {
+    if (!undoToast) return;
+    const timer = window.setTimeout(() => {
+      setUndoToast((curr) => (curr && curr.id === undoToast.id ? null : curr));
+    }, 7500);
+    return () => window.clearTimeout(timer);
+  }, [undoToast]);
 
   // Auto-dismiss Details & Color popovers whenever any modal opens so nothing floats over dialogs
   useEffect(() => {
@@ -959,6 +1066,7 @@ export default function App() {
         }
       }
       s.nodes = s.nodes.filter((n) => !toRemove.has(n.id));
+      setUndoToast({ id: Date.now(), label: 'Deleted branch' });
     }
     const root = s.nodes.find((n) => !n.parentId) || s.nodes[0];
     s.selectedId = root ? root.id : 'root';
@@ -1034,6 +1142,7 @@ export default function App() {
           : maxVisibleDepth === 1
             ? 'FOLDED TO LEVEL 1'
             : `FOLDED TO ${maxVisibleDepth} LEVELS`;
+      setUndoToast({ id: Date.now(), label: label.toLowerCase() });
       persistState(label);
       fitMapToViewport();
     },
@@ -1056,34 +1165,58 @@ export default function App() {
   }, [bumpUi, scheduleRender]);
 
   const undo = useCallback(() => {
-    if (!historyRef.current.length) return;
-    redoRef.current.push(snapshot());
-    const prev = JSON.parse(historyRef.current.pop()!) as Partial<MindmapState>;
     const s = stateRef.current;
+    const tabKey = s.mapId;
+    const stack = historyByTabRef.current[tabKey] || [];
+    if (!stack.length) return;
+    const redoStack = redoByTabRef.current[tabKey] || [];
+    redoStack.push(snapshot());
+    redoByTabRef.current[tabKey] = redoStack;
+
+    const prev = JSON.parse(stack.pop()!) as Partial<MindmapState> & { hiddenIds?: string[] };
+    historyByTabRef.current[tabKey] = stack;
+
     s.mapTitle = prev.mapTitle || 'Untitled Mindmap';
     s.mapSubtitle = prev.mapSubtitle || '';
     s.layoutMode = prev.layoutMode || 'manual';
     s.nodes = (prev.nodes || []).map((n, i) => normalizeNode(n, i, s.palette));
     s.stickies = (prev.stickies || []).map((st, i) => normalizeSticky(st, i));
     s.sketches = (prev.sketches || []).map((sk, i) => normalizeSketch(sk, i));
+    if (prev.selectedId) s.selectedId = prev.selectedId;
+    if (prev.selectedType) s.selectedType = prev.selectedType;
+    if (Array.isArray(prev.hiddenIds)) updateHiddenArtifacts(prev.hiddenIds);
+    s.contextBarHidden = true;
+    setUndoToast(null);
     persistState('UNDO');
     scheduleRender();
-  }, [persistState, scheduleRender]);
+  }, [persistState, scheduleRender, updateHiddenArtifacts]);
 
   const redo = useCallback(() => {
-    if (!redoRef.current.length) return;
-    historyRef.current.push(snapshot());
-    const next = JSON.parse(redoRef.current.pop()!) as Partial<MindmapState>;
     const s = stateRef.current;
+    const tabKey = s.mapId;
+    const redoStack = redoByTabRef.current[tabKey] || [];
+    if (!redoStack.length) return;
+    const stack = historyByTabRef.current[tabKey] || [];
+    stack.push(snapshot());
+    historyByTabRef.current[tabKey] = stack;
+
+    const next = JSON.parse(redoStack.pop()!) as Partial<MindmapState> & { hiddenIds?: string[] };
+    redoByTabRef.current[tabKey] = redoStack;
+
     s.mapTitle = next.mapTitle || 'Untitled Mindmap';
     s.mapSubtitle = next.mapSubtitle || '';
     s.layoutMode = next.layoutMode || 'manual';
     s.nodes = (next.nodes || []).map((n, i) => normalizeNode(n, i, s.palette));
     s.stickies = (next.stickies || []).map((st, i) => normalizeSticky(st, i));
     s.sketches = (next.sketches || []).map((sk, i) => normalizeSketch(sk, i));
+    if (next.selectedId) s.selectedId = next.selectedId;
+    if (next.selectedType) s.selectedType = next.selectedType;
+    if (Array.isArray(next.hiddenIds)) updateHiddenArtifacts(next.hiddenIds);
+    s.contextBarHidden = true;
+    setUndoToast(null);
     persistState('REDO');
     scheduleRender();
-  }, [persistState, scheduleRender]);
+  }, [persistState, scheduleRender, updateHiddenArtifacts]);
 
   const selectLayoutMode = useCallback(
     (mode: LayoutMode) => {
@@ -1092,7 +1225,7 @@ export default function App() {
       s.layoutMode = mode;
       const ctx = canvasRef.current?.getContext('2d');
       if (ctx && mode !== 'manual') {
-        pushHistory();
+        pushHistory(`Layout: ${mode}`);
         applyAutoLayout(ctx, s.nodes, s.palette, mode);
         fitMapToViewport();
       }
@@ -1108,7 +1241,7 @@ export default function App() {
     const mode = s.layoutMode === 'manual' ? 'radial' : s.layoutMode;
     const ctx = canvasRef.current?.getContext('2d');
     if (ctx) {
-      pushHistory();
+      pushHistory(`Tidy (${mode})`);
       applyAutoLayout(ctx, s.nodes, s.palette, mode);
       fitMapToViewport();
       persistState(`TIDY (${mode.toUpperCase()})`);
@@ -1202,6 +1335,7 @@ export default function App() {
       desc.textAlign = parent.textAlign;
       desc.verticalAlign = parent.verticalAlign;
     }
+    setUndoToast({ id: Date.now(), label: `Unified ${descendants.length} child node(s)` });
     persistState(`UNIFIED ${descendants.length} CHILD NODE(S)`);
     scheduleRender();
   }, [getSelectedItem, persistState, pushHistory, scheduleRender]);
@@ -1211,16 +1345,31 @@ export default function App() {
     persistState();
     archiveToRecents();
     const s = stateRef.current;
-    const xml = serializeMMWithHidden(s, hiddenArtifactIdsRef.current);
+    const xml = serializeWorkbookToMM(s, hiddenArtifactIdsRef.current, workbookTabs);
     const filename = `${getRootSlug(s)}.mm`;
     downloadFile(xml, filename, 'application/xml');
-    setSyncStatus(`SAVED LOCAL: ${filename}`);
-  }, [archiveToRecents, persistState]);
+    setSyncStatus(
+      workbookTabs.length > 1
+        ? `SAVED WORKBOOK (${workbookTabs.length} TABS): ${filename}`
+        : `SAVED LOCAL: ${filename}`
+    );
+  }, [archiveToRecents, persistState, workbookTabs]);
+
+  const saveSingleTabLocalMM = useCallback(() => {
+    setOpenDropdown(null);
+    persistState();
+    const s = stateRef.current;
+    const xml = serializeMMWithHidden(s, hiddenArtifactIdsRef.current);
+    const filename = `${getRootSlug(s)}-tab.mm`;
+    downloadFile(xml, filename, 'application/xml');
+    setSyncStatus(`SAVED SINGLE TAB: ${filename}`);
+  }, [persistState]);
 
   const startBlankMap = useCallback(() => {
     archiveToRecents();
-    historyRef.current = [];
-    redoRef.current = [];
+    historyByTabRef.current = {};
+    redoByTabRef.current = {};
+    setUndoToast(null);
     const s = stateRef.current;
     s.mapId = `map_${Date.now()}`;
     s.mapTitle = 'Untitled Mindmap';
@@ -1272,8 +1421,73 @@ export default function App() {
       cloudMeta?: { fileId: string; provider: CloudProviderId }
     ) => {
       archiveToRecents();
-      pushHistory();
       const s = stateRef.current;
+      const embeddedWorkbook = fileName.endsWith('.json') ? null : extractWorkbookFromMM(text);
+
+      if (embeddedWorkbook && embeddedWorkbook.tabs.length > 1) {
+        const targetTab =
+          embeddedWorkbook.tabs.find((t) => t.id === embeddedWorkbook.activeId) ||
+          embeddedWorkbook.tabs[0];
+        const parsed = parseMMString(targetTab.mm, s.palette);
+        if (!parsed) throw new Error('Could not parse workbook XML.');
+        s.mapId = targetTab.id;
+        s.nodes = parsed.nodes;
+        s.stickies = parsed.stickies;
+        s.sketches = parsed.sketches;
+        s.mapTitle = parsed.mapTitle || targetTab.title;
+        s.mapSubtitle = parsed.mapSubtitle;
+        if (parsed.layoutMode) s.layoutMode = parsed.layoutMode;
+        if (parsed.palette) {
+          s.palette = parsed.palette;
+          applyPaletteToDom(s.palette);
+        }
+        const ctx = canvasRef.current?.getContext('2d');
+        if (ctx && !parsed.hasManualCoords) {
+          applyAutoLayout(ctx, s.nodes, s.palette, 'radial');
+        }
+        const restoredHidden = extractHiddenIdsFromMM(targetTab.mm);
+        updateHiddenArtifacts(restoredHidden);
+        setHiddenTrayOpen(false);
+        setDetailPopoverNodeId(null);
+        const root = s.nodes.find((n) => !n.parentId) || s.nodes[0];
+        s.selectedId = root ? root.id : 'root';
+        s.selectedType = 'node';
+        s.contextBarHidden = true;
+        s.cloudFileId = cloudMeta ? cloudMeta.fileId : null;
+        s.cloudFileName = fileName;
+        s.cloudProvider = cloudMeta ? cloudMeta.provider : null;
+        setEditingItem(null);
+
+        const loadedTabs: WorkbookTab[] = embeddedWorkbook.tabs.map((t) =>
+          t.id === targetTab.id
+            ? {
+                ...t,
+                title: s.mapTitle || t.title,
+                cloudFileId: s.cloudFileId,
+                cloudFileName: fileName,
+              }
+            : t
+        );
+        setWorkbookTabs(loadedTabs);
+        setActiveTabId(targetTab.id);
+        try {
+          localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(loadedTabs));
+          localStorage.setItem(STORAGE_KEY_MM, targetTab.mm);
+          localStorage.setItem(
+            STORAGE_KEY_META,
+            JSON.stringify({ mapId: s.mapId, palette: s.palette })
+          );
+        } catch {
+          // ignore
+        }
+        setUndoToast(null);
+        setSyncStatus(`LOADED WORKBOOK: ${fileName} (${loadedTabs.length} TABS)`);
+        bumpUi();
+        fitMapToViewport();
+        return;
+      }
+
+      pushHistory();
       if (fileName.endsWith('.json')) {
         const parsed = JSON.parse(text) as Partial<MindmapState>;
         if (parsed.palette && parsed.palette in PALETTES) {
@@ -1315,10 +1529,27 @@ export default function App() {
       s.cloudFileName = fileName;
       s.cloudProvider = cloudMeta ? cloudMeta.provider : null;
       setEditingItem(null);
+
+      // Sync single-map load into workbookTabs cleanly
+      const singleMM = serializeMMWithHidden(s, restoredHidden);
+      const singleTab: WorkbookTab = {
+        id: s.mapId,
+        title: s.mapTitle || fileName.replace(/\.(mm|opml|json)$/i, ''),
+        mm: singleMM,
+        cloudFileId: s.cloudFileId,
+        cloudFileName: fileName,
+      };
+      setWorkbookTabs([singleTab]);
+      setActiveTabId(s.mapId);
+      try {
+        localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify([singleTab]));
+      } catch {
+        // ignore
+      }
       persistState(`LOADED: ${fileName}`);
       fitMapToViewport();
     },
-    [archiveToRecents, fitMapToViewport, persistState, pushHistory]
+    [archiveToRecents, bumpUi, fitMapToViewport, persistState, pushHistory, updateHiddenArtifacts]
   );
 
   // Cloud Vault Modal Operations (Google Drive + OneDrive)
@@ -1366,7 +1597,7 @@ export default function App() {
       setCloudLoading(true);
       setCloudError(null);
       try {
-        const xml = serializeMMWithHidden(s, hiddenArtifactIdsRef.current);
+        const xml = serializeWorkbookToMM(s, hiddenArtifactIdsRef.current, workbookTabs);
         const saved = await saveCloudMindmap(
           cloudProvider,
           folderId,
@@ -1377,7 +1608,11 @@ export default function App() {
         s.cloudFileId = saved.id;
         s.cloudFileName = saved.name;
         s.cloudProvider = cloudProvider;
-        persistState(`SAVED TO CLOUD: ${saved.name}`);
+        persistState(
+          workbookTabs.length > 1
+            ? `SAVED WORKBOOK (${workbookTabs.length} TABS): ${saved.name}`
+            : `SAVED TO CLOUD: ${saved.name}`
+        );
         setCloudDirty(false);
         await refreshCloudFolder(cloudProvider, folderId);
       } catch (err) {
@@ -1386,7 +1621,7 @@ export default function App() {
         setCloudLoading(false);
       }
     },
-    [cloudFilename, cloudFolderStack, cloudProvider, persistState, refreshCloudFolder]
+    [cloudFilename, cloudFolderStack, cloudProvider, persistState, refreshCloudFolder, workbookTabs]
   );
 
   const handleLoadFromCloud = useCallback(
@@ -2217,6 +2452,7 @@ export default function App() {
           s.selectedId = src.id;
           const ctx = canvasRef.current?.getContext('2d');
           if (ctx && s.layoutMode !== 'manual') applyAutoLayout(ctx, s.nodes, s.palette, s.layoutMode);
+          setUndoToast({ id: Date.now(), label: `Linked to ${target.text.replace(/\n/g, ' ').slice(0, 22)}` });
           persistState(`LINKED TO: ${target.text.slice(0, 18)}`);
         }
       }
@@ -2442,6 +2678,7 @@ export default function App() {
             if (ctx && s.layoutMode !== 'manual') {
               applyAutoLayout(ctx, s.nodes, s.palette, s.layoutMode);
             }
+            setUndoToast({ id: Date.now(), label: `Moved under ${targetNode.text.replace(/\n/g, ' ').slice(0, 22)}` });
             persistState(`MOVED UNDER: ${targetNode.text.replace(/\n/g, ' ').slice(0, 20)}`);
           } else {
             persistState();
@@ -2578,6 +2815,8 @@ export default function App() {
   const resolvedScanModel = resolveMandalaStageModel('scan');
   const resolvedSynthModel = resolveMandalaStageModel('synthesize');
   const vaultReady = vaultSummary.runnableCount > 0;
+  const canUndoCount = (historyByTabRef.current[s.mapId] || []).length;
+  const canRedoCount = (redoByTabRef.current[s.mapId] || []).length;
   void vaultTick;
 
   // Compute Floating Context Bar Position (only when revealed via long-press or right-click)
@@ -2635,8 +2874,13 @@ export default function App() {
                   <span>Open Local File…</span><span>.mm / .json</span>
                 </button>
                 <button className="dropdown-item" onClick={saveLocalMM}>
-                  <span>Save Local</span><span>Ctrl+S</span>
+                  <span>{workbookTabs.length > 1 ? `Save Workbook (${workbookTabs.length} Tabs)` : 'Save Local'}</span><span>Ctrl+S</span>
                 </button>
+                {workbookTabs.length > 1 && (
+                  <button className="dropdown-item" onClick={saveSingleTabLocalMM}>
+                    <span>Save Active Tab Only</span><span>.mm</span>
+                  </button>
+                )}
                 <button className="dropdown-item" onClick={openCloseSwitchModal}>
                   <span>Close Map</span><span>Close</span>
                 </button>
@@ -2734,8 +2978,24 @@ export default function App() {
 
           <div className="divider-v" />
 
-          <button className="btn" onClick={undo} title="Undo [Ctrl+Z]">↶</button>
-          <button className="btn" onClick={redo} title="Redo [Ctrl+Y]">↷</button>
+          <button
+            className="btn"
+            disabled={canUndoCount === 0}
+            style={{ opacity: canUndoCount === 0 ? 0.45 : 1 }}
+            onClick={undo}
+            title={canUndoCount > 0 ? `Undo [Ctrl+Z] (${canUndoCount} step${canUndoCount === 1 ? '' : 's'})` : 'Nothing to Undo'}
+          >
+            ↶ Undo
+          </button>
+          <button
+            className="btn"
+            disabled={canRedoCount === 0}
+            style={{ opacity: canRedoCount === 0 ? 0.45 : 1 }}
+            onClick={redo}
+            title={canRedoCount > 0 ? `Redo [Ctrl+Y] (${canRedoCount} step${canRedoCount === 1 ? '' : 's'})` : 'Nothing to Redo'}
+          >
+            ↷ Redo
+          </button>
 
           {/* Style Popover (7 Palettes) */}
           <div className="dropdown">
@@ -2914,7 +3174,10 @@ export default function App() {
                   <span>High-Res Image</span><span>.png</span>
                 </button>
                 <div className="dropdown-divider" />
-                <button className="dropdown-item" onClick={saveLocalMM}><span>Standard Mindmap (Native)</span><span>.mm</span></button>
+                <button className="dropdown-item" onClick={saveLocalMM}><span>{workbookTabs.length > 1 ? `Workbook Mindmap (${workbookTabs.length} Tabs)` : 'Standard Mindmap (Native)'}</span><span>.mm</span></button>
+                {workbookTabs.length > 1 && (
+                  <button className="dropdown-item" onClick={saveSingleTabLocalMM}><span>Active Tab Only</span><span>.mm</span></button>
+                )}
                 <button className="dropdown-item" onClick={() => { setOpenDropdown(null); exportOPML(s); setSyncStatus('.OPML EXPORTED'); }}><span>OPML 2.0 Outline</span><span>.opml</span></button>
                 <button className="dropdown-item" onClick={() => { setOpenDropdown(null); exportMarkdown(s); setSyncStatus('.MD EXPORTED'); }}><span>Markdown Hierarchy</span><span>.md</span></button>
               </div>
@@ -4087,6 +4350,60 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Instant Post-Realignment Undo Pill (Appears after Reparent / Delete / Layout / Fold / Unify) */}
+      {undoToast &&
+        canUndoCount > 0 &&
+        !cloudModalOpen &&
+        !docModalOpen &&
+        !closeModalOpen &&
+        !sketchModal.open &&
+        !keyVaultModalOpen &&
+        !pendingCloseTab && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: 'fixed',
+              right: 14,
+              bottom: 84,
+              zIndex: 1300,
+              background: 'var(--graphite-ink, #1C1E21)',
+              color: '#FFFFFF',
+              borderRadius: 999,
+              padding: '6px 10px 6px 14px',
+              boxShadow: '0 8px 24px rgba(0,0,0,0.24)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 10,
+              fontSize: 12.5,
+            }}
+          >
+            <span>{undoToast.label}</span>
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ padding: '3px 10px', fontSize: 12, borderRadius: 999 }}
+              onClick={undo}
+            >
+              ↶ Undo
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss undo notice"
+              onClick={() => setUndoToast(null)}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: '#D5CBB8',
+                fontSize: 13,
+                cursor: 'pointer',
+                padding: '0 4px',
+              }}
+            >
+              ✕
+            </button>
+          </div>
+        )}
 
       {/* Unified Non-Overlapping Bottom Dock (Hidden while any modal is open so footer never covers modal buttons) */}
       {!cloudModalOpen && !docModalOpen && !closeModalOpen && !sketchModal.open && !keyVaultModalOpen && !pendingCloseTab && (
