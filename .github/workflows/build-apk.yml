@@ -1,4 +1,4 @@
-name: Build Sutramandal Android & iOS
+name: Build Mandala Android & iOS
 
 on:
   push:
@@ -9,7 +9,6 @@ on:
 jobs:
   build-android:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -25,25 +24,11 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Install Dependencies
+      - name: Install Dependencies & Build Web Bundle
         run: |
-          if [ -f package.json ]; then
-            npm install
-          else
-            npm init -y
-          fi
-          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/browser @capacitor/app
+          npm install --legacy-peer-deps
+          npm run build
           npm install --no-save sharp @capacitor/assets
-
-      - name: Prepare Web Directory (www)
-        run: |
-          mkdir -p www
-          cp -f index.html www/
-          [ -f privacy.html ] && cp -f privacy.html www/ || true
-          [ -f oauth-callback.html ] && cp -f oauth-callback.html www/ || true
-          [ -f manifest.webmanifest ] && cp -f manifest.webmanifest www/ || true
-          [ -f sw.js ] && cp -f sw.js www/ || true
-          [ -f icon.svg ] && cp -f icon.svg www/ || true
 
       - name: Initialize Android Platform & Deep-Link Intent
         run: |
@@ -67,15 +52,14 @@ jobs:
           }
           '
 
-      - name: Generate Custom Launcher Icons (Android)
+      - name: Generate Mandala Sutra Launcher Icons (Android)
         run: |
           mkdir -p assets
           node -e '
           const fs = require("fs");
           const sharp = require("sharp");
-          const ns = "http:/" + "/www.w3.org/2000/svg";
-          const svg = fs.readFileSync("icon.svg", "utf8");
-          sharp(Buffer.from(svg)).png().toFile("assets/logo.png");
+          const svg = fs.readFileSync("public/icon.svg", "utf8");
+          sharp(Buffer.from(svg)).resize(1024, 1024).png().toFile("assets/logo.png");
           '
           npx @capacitor/assets generate --android --iconBackgroundColor '#F3EFE6' --splashBackgroundColor '#F3EFE6'
 
@@ -91,12 +75,11 @@ jobs:
       - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
+          name: mandala-android-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
 
   build-ios:
     runs-on: macos-latest
-
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -106,25 +89,11 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install Dependencies
+      - name: Install Dependencies & Build Web Bundle
         run: |
-          if [ -f package.json ]; then
-            npm install
-          else
-            npm init -y
-          fi
-          npm install @capacitor/core @capacitor/cli @capacitor/ios @capacitor/browser @capacitor/app
+          npm install --legacy-peer-deps
+          npm run build
           npm install --no-save sharp @capacitor/assets
-
-      - name: Prepare Web Directory (www)
-        run: |
-          mkdir -p www
-          cp -f index.html www/
-          [ -f privacy.html ] && cp -f privacy.html www/ || true
-          [ -f oauth-callback.html ] && cp -f oauth-callback.html www/ || true
-          [ -f manifest.webmanifest ] && cp -f manifest.webmanifest www/ || true
-          [ -f sw.js ] && cp -f sw.js www/ || true
-          [ -f icon.svg ] && cp -f icon.svg www/ || true
 
       - name: Initialize iOS Platform & Info.plist Native Keys
         run: |
@@ -140,87 +109,31 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :UIDesignRequiresCompatibility bool true" "$PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" "$PLIST" 2>/dev/null || true
 
-      - name: Generate Custom Launcher Icons (iOS / iPadOS)
+      - name: Generate Mandala Sutra Launcher Icons (iOS / iPadOS)
         run: |
           mkdir -p assets
           node -e '
           const fs = require("fs");
           const sharp = require("sharp");
-          const ns = "http:/" + "/www.w3.org/2000/svg";
-          const svg = fs.readFileSync("icon.svg", "utf8");
-          sharp(Buffer.from(svg)).png().toFile("assets/logo.png");
+          const svg = fs.readFileSync("public/icon.svg", "utf8");
+          sharp(Buffer.from(svg)).resize(1024, 1024).png().toFile("assets/logo.png");
           '
           npx @capacitor/assets generate --ios --iconBackgroundColor '#F3EFE6' --splashBackgroundColor '#F3EFE6'
 
       - name: Sync Capacitor iOS
         run: npx cap sync ios
 
-      - name: Build Signed TestFlight IPA (When Apple Secrets Are Set)
-        if: env.APPLE_CERT_BASE64 != ''
-        env:
-          APPLE_CERT_BASE64: ${{ secrets.APPLE_CERT_BASE64 }}
-          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
-          APPLE_PROVISION_BASE64: ${{ secrets.APPLE_PROVISION_BASE64 }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
-        run: |
-          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
-          KEYCHAIN_PASS=$(uuidgen)
-          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-          echo "$APPLE_CERT_BASE64" \vert{} base64 --decode > $RUNNER_TEMP/cert.p12
-          security import $RUNNER_TEMP/cert.p12 -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-          security list-keychain -d user -s "$KEYCHAIN_PATH"
-
-          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
-          echo "$APPLE_PROVISION_BASE64" | base64 --decode > ~/Library/MobileDevice/Provisioning\ Profiles/sutramandal.mobileprovision
-          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' /dev/stdin <<<$(security cms -D -i ~/Library/MobileDevice/Provisioning\ Profiles/sutramandal.mobileprovision))
-
-          cat <<EOF > $RUNNER_TEMP/ExportOptions.plist
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>method</key>
-            <string>app-store-connect</string>
-            <key>teamID</key>
-            <string>$APPLE_TEAM_ID</string>
-            <key>signingStyle</key>
-            <string>manual</string>
-            <key>provisioningProfiles</key>
-            <dict>
-              <key>com.sutralabs.sutramandal</key>
-              <string>$PROFILE_NAME</string>
-            </dict>
-          </dict>
-          </plist>
-          EOF
-
-          cd ios/App
-          xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphoneos -archivePath build/Sutramandal.xcarchive archive DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE="Manual" CODE_SIGN_IDENTITY="Apple Distribution" PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME"
-          xcodebuild -exportArchive -archivePath build/Sutramandal.xcarchive -exportOptionsPlist $RUNNER_TEMP/ExportOptions.plist -exportPath build/ipa
-
-          mkdir -p ~/.private_keys
-          echo "$ASC_KEY_BASE64" \vert{} base64 --decode > ~/.private_keys/AuthKey_${ASC_KEY_ID}.p8
-          xcrun altool --upload-app -f build/ipa/App.ipa -t ios --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
-
-      - name: Build Unsigned Universal IPA (Fallback Before Apple Secrets Are Added)
-        if: env.APPLE_CERT_BASE64 == ''
-        env:
-          APPLE_CERT_BASE64: ${{ secrets.APPLE_CERT_BASE64 }}
+      - name: Build Unsigned Universal IPA
         run: |
           cd ios/App
-          xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphoneos -archivePath build/Sutramandal.xcarchive archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphoneos -archivePath build/Mandala.xcarchive archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGNING_IDENTITY=""
           mkdir -p build/Payload
-          cp -RL build/Sutramandal.xcarchive/Products/Applications/App.app build/Payload/
+          cp -RL build/Mandala.xcarchive/Products/Applications/App.app build/Payload/
           cd build
-          zip -qry Sutramandal-unsigned.ipa Payload
+          zip -qry Mandala-unsigned.ipa Payload
 
       - name: Upload Universal iOS / iPadOS IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: sutramandal-ios-ipados-ipa
-          path: ios/App/build/
+          name: mandala-ios-ipados-ipa
+          path: ios/App/build/Mandala-unsigned.ipa

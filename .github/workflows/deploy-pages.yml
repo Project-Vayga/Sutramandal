@@ -1,4 +1,4 @@
-name: Deploy Sutramandal PWA to GitHub Pages
+name: Deploy Mandala PWA to GitHub Pages
 
 on:
   push:
@@ -25,17 +25,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Assemble Static Web Bundle
-        run: |
-          mkdir -p _site
-          cp -f index.html _site/
-          [ -f manifest.webmanifest ] && cp -f manifest.webmanifest _site/ || true
-          [ -f sw.js ] && cp -f sw.js _site/ || true
-          [ -f oauth-callback.html ] && cp -f oauth-callback.html _site/ || true
-          [ -f privacy.html ] && cp -f privacy.html _site/ || true
-          [ -f icon.svg ] && cp -f icon.svg _site/ || true
-          [ -f icon-192.png ] && cp -f icon-192.png _site/ || true
-          [ -f icon-512.png ] && cp -f icon-512.png _site/ || true
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build Mandala (Vite + TypeScript)
+        run: npm run build
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
@@ -43,7 +42,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: './_site'
+          path: './dist'
 
       - name: Deploy to GitHub Pages
         id: deployment
