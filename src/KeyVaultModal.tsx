@@ -39,7 +39,10 @@ export const KeyVaultModal: React.FC<KeyVaultModalProps> = ({
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setUnlockModalOpen(false);
+      return;
+    }
     setDraftAssignments(loadMandalaStageAssignments());
     setSaveFeedback('');
   }, [open, tick]);
@@ -102,7 +105,14 @@ export const KeyVaultModal: React.FC<KeyVaultModalProps> = ({
 
   return (
     <>
-      <div className="modal-backdrop" onClick={onClose}>
+      <div
+        className="modal-backdrop"
+        style={{
+          zIndex: 5000,
+          display: unlockModalOpen ? 'none' : 'flex',
+        }}
+        onClick={onClose}
+      >
         <div
           className="modal-card"
           style={{ maxWidth: 840, maxHeight: '90vh', overflowY: 'auto' }}

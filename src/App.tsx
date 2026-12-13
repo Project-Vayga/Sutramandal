@@ -136,7 +136,7 @@ const STORAGE_KEY_META = 'sutramandal_meta_v4';
 const STORAGE_KEY_RECENTS = 'sutramandal_recent_maps_v1';
 const LEGACY_KEYS = ['sutramandal_native_mm_v3', 'sutramandal_native_mm_v2'];
 
-type DropdownId = 'file' | 'insert' | 'layout' | 'style' | 'export' | null;
+type DropdownId = 'file' | 'insert' | 'layout' | 'fold' | 'style' | 'export' | null;
 
 function createInitialState(): MindmapState {
   const base: MindmapState = {
@@ -982,6 +982,64 @@ export default function App() {
     scheduleRender();
   }, [persistState, scheduleRender]);
 
+  const foldMapToDepth = useCallback(
+    (maxVisibleDepth: number) => {
+      setOpenDropdown(null);
+      const s = stateRef.current;
+      if (!s.nodes.length) return;
+      pushHistory();
+
+      const byId = new Map<string, MindmapNode>();
+      const hasChildren = new Set<string>();
+      for (const n of s.nodes) {
+        byId.set(n.id, n);
+        if (n.parentId) hasChildren.add(n.parentId);
+      }
+
+      const depthCache = new Map<string, number>();
+      const getDepth = (node: MindmapNode): number => {
+        if (depthCache.has(node.id)) return depthCache.get(node.id)!;
+        if (!node.parentId) {
+          depthCache.set(node.id, 0);
+          return 0;
+        }
+        let d = 0;
+        let curr: MindmapNode | undefined = node;
+        const visited = new Set<string>();
+        while (curr && curr.parentId && !visited.has(curr.id)) {
+          visited.add(curr.id);
+          d += 1;
+          curr = byId.get(curr.parentId);
+        }
+        depthCache.set(node.id, d);
+        return d;
+      };
+
+      for (const n of s.nodes) {
+        if (!hasChildren.has(n.id)) {
+          n.collapsed = false;
+          continue;
+        }
+        const depth = getDepth(n);
+        n.collapsed = depth >= maxVisibleDepth;
+      }
+
+      const ctx = canvasRef.current?.getContext('2d');
+      if (ctx && s.layoutMode !== 'manual') {
+        applyAutoLayout(ctx, s.nodes, s.palette, s.layoutMode);
+      }
+      const label =
+        maxVisibleDepth >= 99
+          ? 'UNFOLDED ALL LEVELS'
+          : maxVisibleDepth === 1
+            ? 'FOLDED TO LEVEL 1'
+            : `FOLDED TO ${maxVisibleDepth} LEVELS`;
+      persistState(label);
+      fitMapToViewport();
+    },
+    [fitMapToViewport, persistState, pushHistory]
+  );
+
   const startReparent = useCallback(() => {
     setOpenDropdown(null);
     const s = stateRef.current;
@@ -1401,10 +1459,21 @@ export default function App() {
         setHiddenTrayOpen(false);
         setActiveTabId(tab.id);
         setDetailPopoverNodeId(null);
+        try {
+          localStorage.setItem(STORAGE_KEY_MM, tab.mm);
+          localStorage.setItem(
+            STORAGE_KEY_META,
+            JSON.stringify({ mapId: s.mapId, palette: s.palette })
+          );
+        } catch {
+          // ignore
+        }
+        setSyncStatus(`TAB: ${s.mapTitle}`);
+        bumpUi();
         fitMapToViewport();
       }
     },
-    [fitMapToViewport, updateHiddenArtifacts]
+    [bumpUi, fitMapToViewport, updateHiddenArtifacts]
   );
 
   const archiveTabToRecents = useCallback((tab: WorkbookTab) => {
@@ -1908,10 +1977,13 @@ export default function App() {
         }
 
         const createdTabs: WorkbookTab[] = [];
+        const allMapTopics = Array.from(grouped.keys());
+        const coveredBranchTitles: string[] = [];
         let tabIdx = 0;
         for (const [topic, items] of grouped.entries()) {
           if (controller.signal.aborted) throw new Error('Stopped by user.');
           tabIdx += 1;
+          const siblingTitles = allMapTopics.filter((t) => t !== topic);
           setDocBusy(`AI building ${docMaxDepth}-level map ${tabIdx} of ${grouped.size}: "${topic}"…`);
           const nodes = await aiBuildSmartTree(
             topic,
@@ -1922,9 +1994,19 @@ export default function App() {
               maxDepth: docMaxDepth,
               branchWidth: docBranchWidth,
               autoFold: docAutoFold,
+              siblingMapTitles: siblingTitles,
+              excludedBranchTitles: coveredBranchTitles,
               signal: controller.signal,
             }
           );
+          for (const gn of nodes) {
+            if (gn.parentId) {
+              const cleanBranch = gn.text.replace(/\n/g, ' ').trim();
+              if (cleanBranch && !coveredBranchTitles.includes(cleanBranch)) {
+                coveredBranchTitles.push(cleanBranch);
+              }
+            }
+          }
           if (ctx) applyAutoLayout(ctx, nodes, s.palette, 'radial');
           const tabId = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
           const tabState: MindmapState = {
@@ -2629,6 +2711,27 @@ export default function App() {
             )}
           </div>
 
+          {/* Fold / Unfold Depth Menu */}
+          <div className="dropdown">
+            <button
+              className="btn"
+              title="Fold or unfold map branches by hierarchy depth"
+              onClick={() => setOpenDropdown(openDropdown === 'fold' ? null : 'fold')}
+            >
+              Fold ▾
+            </button>
+            {openDropdown === 'fold' && (
+              <div className="dropdown-menu">
+                <button className="dropdown-item" onClick={() => foldMapToDepth(1)}><span>Level 1 Only (Executive)</span><span>L1</span></button>
+                <button className="dropdown-item" onClick={() => foldMapToDepth(2)}><span>Fold to 2 Levels</span><span>L1–L2</span></button>
+                <button className="dropdown-item" onClick={() => foldMapToDepth(3)}><span>Unfold to 3 Levels</span><span>L1–L3</span></button>
+                <button className="dropdown-item" onClick={() => foldMapToDepth(99)}><span>Unfold All Levels</span><span>All</span></button>
+                <div className="dropdown-divider" />
+                <button className="dropdown-item" onClick={() => { setOpenDropdown(null); toggleFoldSelected(); }}><span>Toggle Selected Branch</span><span>Node</span></button>
+              </div>
+            )}
+          </div>
+
           <div className="divider-v" />
 
           <button className="btn" onClick={undo} title="Undo [Ctrl+Z]">↶</button>
@@ -3277,7 +3380,10 @@ export default function App() {
       {docModalOpen && (
         <div
           className="modal-backdrop"
-          style={{ zIndex: 4000 }}
+          style={{
+            zIndex: 4000,
+            display: keyVaultModalOpen ? 'none' : 'flex',
+          }}
           onClick={() => !docBusy && closeDocModal()}
         >
           <div
@@ -4086,43 +4192,46 @@ export default function App() {
                 boxShadow: '0 4px 14px rgba(0,0,0,0.08)',
               }}
             >
-              {workbookTabs.map((tab) => (
-                <div
-                  key={tab.id}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 1 }}
-                >
-                  <button
-                    className={`btn ${tab.id === activeTabId ? 'btn-ink' : ''}`}
-                    style={{
-                      padding: '3px 10px',
-                      fontSize: 12,
-                      whiteSpace: 'nowrap',
-                      borderTopRightRadius: 0,
-                      borderBottomRightRadius: 0,
-                    }}
-                    onClick={() => switchWorkbookTab(tab)}
+              {workbookTabs.map((tab) => {
+                const isActive = tab.id === activeTabId;
+                return (
+                  <div
+                    key={tab.id}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}
                   >
-                    {tab.title}
-                  </button>
-                  <button
-                    className={`btn ${tab.id === activeTabId ? 'btn-ink' : ''}`}
-                    style={{
-                      padding: '3px 6px',
-                      fontSize: 11,
-                      borderTopLeftRadius: 0,
-                      borderBottomLeftRadius: 0,
-                      opacity: 0.85,
-                    }}
-                    title={`Close tab "${tab.title}"`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setPendingCloseTab(tab);
-                    }}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
+                    <button
+                      className={`btn ${isActive ? 'btn-ink' : ''}`}
+                      style={{
+                        padding: '4px 12px',
+                        fontSize: 12,
+                        whiteSpace: 'nowrap',
+                      }}
+                      onClick={() => {
+                        if (!isActive) switchWorkbookTab(tab);
+                      }}
+                    >
+                      {tab.title}
+                    </button>
+                    {isActive && (
+                      <button
+                        className="btn"
+                        style={{
+                          padding: '4px 7px',
+                          fontSize: 11,
+                          color: '#8E2D1E',
+                        }}
+                        title={`Close active tab "${tab.title}"`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPendingCloseTab(tab);
+                        }}
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
               <button
                 className="btn"
                 style={{ padding: '3px 8px', fontSize: 12, whiteSpace: 'nowrap' }}

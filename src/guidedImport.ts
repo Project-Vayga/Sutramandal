@@ -26,6 +26,8 @@ export interface BuildTreeOptions {
   maxDepth?: TreeMaxDepth;
   branchWidth?: TreeBranchWidth;
   autoFold?: boolean;
+  siblingMapTitles?: string[];
+  excludedBranchTitles?: string[];
   signal?: AbortSignal;
 }
 
@@ -139,6 +141,63 @@ async function runMandalaModel(
 }
 
 /**
+ * Merges near-identical sections discovered across different chunks of a long document
+ * so the same subsystem is not duplicated across multiple maps.
+ */
+export function deduplicateMatches(matches: ScannedSectionMatch[]): ScannedSectionMatch[] {
+  const merged: ScannedSectionMatch[] = [];
+  const tokenSets: Array<Set<string>> = [];
+
+  const tokenize = (s: string): Set<string> =>
+    new Set(
+      s
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .split(' ')
+        .filter((w) => w.length > 2 && !['and', 'the', 'for', 'with', 'system', 'systems'].includes(w))
+    );
+
+  for (const m of matches) {
+    const tokens = tokenize(m.heading);
+    let dupIdx = -1;
+    if (tokens.size >= 2) {
+      for (let i = 0; i < tokenSets.length; i++) {
+        const existing = tokenSets[i];
+        let common = 0;
+        for (const t of tokens) {
+          if (existing.has(t)) common += 1;
+        }
+        const union = new Set([...tokens, ...existing]).size;
+        if (union > 0 && common / union >= 0.65) {
+          dupIdx = i;
+          break;
+        }
+      }
+    }
+
+    if (dupIdx !== -1) {
+      const target = merged[dupIdx];
+      const combinedPages =
+        target.pages === m.pages || m.pages === 'Unnumbered'
+          ? target.pages
+          : target.pages === 'Unnumbered'
+            ? m.pages
+            : `${target.pages}, ${m.pages}`;
+      merged[dupIdx] = {
+        ...target,
+        pages: combinedPages,
+        fullText: `${target.fullText}\n${m.fullText}`.slice(0, 3200),
+      };
+    } else {
+      merged.push({ ...m });
+      tokenSets.push(tokens);
+    }
+  }
+
+  return merged;
+}
+
+/**
  * Consolidates overlapping topic bucket labels when there are MORE topics than maxBuckets.
  */
 export function consolidateMatches(
@@ -185,8 +244,8 @@ export function consolidateMatches(
 
 /**
  * Partitions confirmed sections into `targetMapCount` mutually exclusive themes
- * when the user requests 2-4 maps (especially when rebuilding from a single-bucket scan),
- * ensuring each section goes into AT MOST ONE map with a distinct theme title.
+ * when the user requests 2-4 maps, ensuring each section goes into AT MOST ONE map
+ * with a distinct theme title and zero duplicate nodes across tabs.
  */
 export async function aiPartitionMatchesIntoThemes(
   matches: ScannedSectionMatch[],
@@ -195,19 +254,19 @@ export async function aiPartitionMatchesIntoThemes(
   fallbackBaseTitle: string,
   signal?: AbortSignal
 ): Promise<ScannedSectionMatch[]> {
-  if (targetMapCount <= 1 || matches.length <= 1) {
-    return consolidateMatches(matches, 1, fallbackBaseTitle);
+  const deduped = deduplicateMatches(matches);
+  if (targetMapCount <= 1 || deduped.length <= 1) {
+    return consolidateMatches(deduped, 1, fallbackBaseTitle);
   }
 
-  const effectiveCount = Math.min(targetMapCount, matches.length);
-  const existingTopics = new Set(matches.map((m) => m.queryTopic.trim().toLowerCase()));
+  const effectiveCount = Math.min(targetMapCount, deduped.length);
+  const existingTopics = new Set(deduped.map((m) => m.queryTopic.trim().toLowerCase()));
 
-  // If Pass 1 already produced at least effectiveCount distinct themes, consolidate cleanly without extra LLM call
   if (existingTopics.size >= effectiveCount) {
-    return consolidateMatches(matches, effectiveCount, fallbackBaseTitle);
+    return consolidateMatches(deduped, effectiveCount, fallbackBaseTitle);
   }
 
-  const catalogLines = matches
+  const catalogLines = deduped
     .map((m, idx) => `${idx}: "${m.heading}" (${m.pages}) — ${m.snippet}`)
     .join('\n');
 
@@ -215,8 +274,8 @@ export async function aiPartitionMatchesIntoThemes(
 CRITICAL RULES:
 - Return ONLY valid JSON matching: { "themes": [{ "title": "Distinct 2-4 word theme title", "indices": [0, 1, ...] }] }
 - Create EXACTLY ${effectiveCount} distinct themes with clear, non-overlapping titles.
-- Assign EVERY section index (0 to ${matches.length - 1}) to AT MOST ONE theme so NO section or node is duplicated across maps.
-- Balance the sections logically by domain (e.g., Infrastructure vs. Operations/SLAs, or Technical vs. Commercial).`;
+- Assign EVERY section index (0 to ${deduped.length - 1}) to AT MOST ONE theme so NO section or node is duplicated across maps.
+- Group by distinct functional domain (e.g., Physical & Electrical Infrastructure vs. Cooling, BMS & Operations/SLAs).`;
 
   const userPrompt = `BASE TOPIC: ${fallbackBaseTitle}\n\nSECTIONS TO PARTITION INTO ${effectiveCount} DISTINCT MAPS:\n${catalogLines}`;
 
@@ -242,7 +301,7 @@ CRITICAL RULES:
           if (
             typeof idx === 'number' &&
             idx >= 0 &&
-            idx < matches.length &&
+            idx < deduped.length &&
             !assignedTopicByIndex.has(idx)
           ) {
             assignedTopicByIndex.set(idx, cleanTitle);
@@ -251,10 +310,9 @@ CRITICAL RULES:
       });
 
       const themeTitles = Array.from(usedTitles);
-      return matches.map((m, idx) => {
+      return deduped.map((m, idx) => {
         const assigned = assignedTopicByIndex.get(idx);
         if (assigned) return { ...m, queryTopic: assigned };
-        // Assign any unmentioned section index to the least-populated theme
         const fallbackTitle =
           themes[idx % Math.min(themes.length, effectiveCount)]?.title?.trim() ||
           themeTitles[0] ||
@@ -264,12 +322,10 @@ CRITICAL RULES:
     }
   } catch (err) {
     if (signal?.aborted) throw err;
-    // Fall through to deterministic contiguous split if JSON partitioning failed
   }
 
-  // Deterministic non-overlapping split fallback
-  const chunkSize = Math.ceil(matches.length / effectiveCount);
-  return matches.map((m, idx) => {
+  const chunkSize = Math.ceil(deduped.length / effectiveCount);
+  return deduped.map((m, idx) => {
     const bucketIdx = Math.min(effectiveCount - 1, Math.floor(idx / chunkSize));
     return {
       ...m,
@@ -345,7 +401,7 @@ ${bucketRule}
       ?.trim()
       .slice(0, 32) || 'Document Overview';
 
-  return consolidateMatches(allMatches, maxBuckets, fallbackName);
+  return consolidateMatches(deduplicateMatches(allMatches), maxBuckets, fallbackName);
 }
 
 export async function aiBuildSmartTree(
@@ -355,7 +411,14 @@ export async function aiBuildSmartTree(
   palette: PaletteKey,
   options: BuildTreeOptions = {}
 ): Promise<MindmapNode[]> {
-  const { maxDepth = 3, branchWidth = 'standard', autoFold = true, signal } = options;
+  const {
+    maxDepth = 3,
+    branchWidth = 'standard',
+    autoFold = true,
+    siblingMapTitles = [],
+    excludedBranchTitles = [],
+    signal,
+  } = options;
 
   const combinedSource = confirmedMatches
     .map((m, idx) => `### Match ${idx + 1}: ${m.heading} (Pages: ${m.pages})\n${m.fullText}`)
@@ -388,6 +451,18 @@ export async function aiBuildSmartTree(
   • Level 3: 2 to 3 specific requirements, capacities, specs, clauses, or deliverables under each Level-2 node
   • IMPORTANT: Do NOT stop at Level 1 or Level 2 alone—actively populate Level 3 leaf details wherever supported by the excerpts.`;
 
+  const exclusivityLines: string[] = [];
+  if (siblingMapTitles.length > 0) {
+    exclusivityLines.push(
+      `- SIBLING MAPS IN THIS WORKBOOK: ${siblingMapTitles.join(', ')}. Keep THIS map strictly focused on "${topicTitle}" and do NOT bleed into sibling map themes.`
+    );
+  }
+  if (excludedBranchTitles.length > 0) {
+    exclusivityLines.push(
+      `- ALREADY COVERED IN SIBLING MAPS (DO NOT REPEAT THESE BRANCHES OR SUB-TOPICS): ${excludedBranchTitles.slice(0, 40).join(', ')}.`
+    );
+  }
+
   const systemPrompt = `You are a spatial knowledge architect for Mandala.
 Synthesize the confirmed document excerpts into a clean, rich, multi-level hierarchical mindmap JSON tree.
 CRITICAL RULES:
@@ -417,6 +492,7 @@ CRITICAL RULES:
 - Every "title" MUST be a short conceptual label (2-5 words). NEVER put raw sentences or page numbers ("Page 14") as a node title.
 - Every "summary" MUST capture concrete facts, numbers, capacities, SLAs, or clauses from the excerpts.
 - Every "pages" field MUST list the exact page numbers from the source excerpts for detailed reference.
+${exclusivityLines.join('\n')}
 ${depthInstruction}`;
 
   const userPrompt = `TOPIC / TAB TITLE: ${topicTitle}\n\nCONFIRMED DOCUMENT EXCERPTS:\n${combinedSource}`;
