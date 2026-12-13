@@ -1948,9 +1948,7 @@ export default function App() {
           let replaceExisting = false;
           if (hasCollision) {
             replaceExisting = window.confirm(
-              'A workbook tab with this name already exists.
-
-Click OK to REPLACE the existing tab(s), or Cancel to create new versioned tab(s) (v2).'
+              'A workbook tab with this name already exists.\n\nClick OK to REPLACE the existing tab(s), or Cancel to create new versioned tab(s) (v2).'
             );
           }
 
