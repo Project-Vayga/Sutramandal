@@ -63,6 +63,7 @@ import { exportPrintWithSeparateAppendix } from './printAppendix';
 import { KeyVaultModal } from './KeyVaultModal';
 import {
   aiBuildSmartTree,
+  aiPartitionMatchesIntoThemes,
   aiScanDocumentForTopics,
   consolidateMatches,
   type ScannedSectionMatch,
@@ -70,13 +71,18 @@ import {
   type TreeMaxDepth,
 } from './guidedImport';
 import {
-  deleteScanCache,
-  exportScanCacheToFile,
-  loadScanCache,
-  parseScanCacheFile,
-  saveScanCache,
-  type MandalaScanCache,
-} from './scanCache';
+  deleteLibraryDocument,
+  exportLibraryDocumentToFile,
+  listCloudLibraryDocuments,
+  listLibraryDocuments,
+  parseLibraryDocumentFile,
+  pullLibraryDocumentFromCloud,
+  saveLibraryDocument,
+  syncLibraryDocumentToCloud,
+  type CloudLibraryIndexEntry,
+  type MandalaLibraryDocument,
+  type MandalaTopicPass,
+} from './docLibrary';
 
 const CURATED_NODE_COLORS: Array<{ name: string; hex: string }> = [
   { name: 'Terracotta', hex: '#C84B31' },
@@ -304,7 +310,11 @@ export default function App() {
   const [docMaxBuckets, setDocMaxBuckets] = useState<number>(2);
   const [docMaxDepth, setDocMaxDepth] = useState<TreeMaxDepth>(3);
   const [docBranchWidth, setDocBranchWidth] = useState<TreeBranchWidth>('standard');
-  const [activeScanCache, setActiveScanCache] = useState<MandalaScanCache | null>(() => loadScanCache());
+  const [libraryDocs, setLibraryDocs] = useState<MandalaLibraryDocument[]>([]);
+  const [selectedLibraryDocId, setSelectedLibraryDocId] = useState<string>('');
+  const [selectedPassId, setSelectedPassId] = useState<string>('');
+  const [cloudLibraryList, setCloudLibraryList] = useState<CloudLibraryIndexEntry[]>([]);
+  const [cloudLibraryOpen, setCloudLibraryOpen] = useState<boolean>(false);
   const [docBusy, setDocBusy] = useState<string | null>(null);
   const [docAiError, setDocAiError] = useState<string | null>(null);
   const importAbortRef = useRef<AbortController | null>(null);
@@ -639,6 +649,26 @@ export default function App() {
       window.removeEventListener('offline', onOffline);
     };
   }, []);
+
+  // Hydrate persistent Named Document & Multi-Pass Library from IndexedDB
+  useEffect(() => {
+    let cancelled = false;
+    void listLibraryDocuments()
+      .then((docs) => {
+        if (cancelled) return;
+        setLibraryDocs(docs);
+        if (docs.length && !selectedLibraryDocId) {
+          setSelectedLibraryDocId(docs[0].id);
+          if (docs[0].passes.length) {
+            setSelectedPassId(docs[0].passes[0].id);
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [docModalOpen]);
 
   // Auto-dismiss Details & Color popovers whenever any modal opens so nothing floats over dialogs
   useEffect(() => {
@@ -1503,58 +1533,207 @@ export default function App() {
       importAbortRef.current = null;
     }
     setDocModalOpen(false);
-    setDocSourceText('');
-    setDocFileName('');
-    setDocTopicQuery('');
-    setDocMatches([]);
+    setCloudLibraryOpen(false);
     setDocStep('input');
     setDocAiError(null);
     setDocBusy(null);
-    setDocFileStatus('Supports .md, .txt, .docx, and 200+ page .pdf (Full Document)');
   }, []);
 
-  const handleLoadCachedScanIntoStep2 = useCallback((cache: MandalaScanCache) => {
+  const activeLibraryDoc = libraryDocs.find((d) => d.id === selectedLibraryDocId) || null;
+  const activeLibraryPass =
+    activeLibraryDoc?.passes.find((p) => p.id === selectedPassId) ||
+    activeLibraryDoc?.passes[0] ||
+    null;
+
+  const handleSelectLibraryDoc = useCallback((doc: MandalaLibraryDocument) => {
     setDocAiError(null);
-    setDocFileName(cache.docName);
-    setDocFileStatus(cache.docSummary);
-    setDocTopicQuery(cache.topicQuery);
-    setDocMaxBuckets(cache.maxBuckets || 2);
-    setDocMatches(cache.matches.map((m) => ({ ...m })));
+    setSelectedLibraryDocId(doc.id);
+    setDocFileName(doc.docName);
+    setDocFileStatus(doc.docSummary || `${doc.docName} (${doc.passes.length} saved pass(es))`);
+    setDocSourceText(doc.extractedText || '');
+    const firstPass = doc.passes[0] || null;
+    setSelectedPassId(firstPass ? firstPass.id : '');
+    if (firstPass) {
+      setDocTopicQuery(firstPass.topicQuery);
+      setDocMaxBuckets(firstPass.maxBuckets || 2);
+      setDocMatches(firstPass.matches.map((m) => ({ ...m })));
+    } else {
+      setDocTopicQuery('');
+      setDocMatches([]);
+    }
+    setDocStep('input');
+  }, []);
+
+  const handleStartNewTopicPassOnDoc = useCallback((doc: MandalaLibraryDocument) => {
+    setDocAiError(null);
+    setSelectedLibraryDocId(doc.id);
+    setDocFileName(doc.docName);
+    setDocFileStatus(
+      doc.extractedText
+        ? `Using stored text for ${doc.docName} (${Math.round(doc.extractedText.length / 1000)}k chars) — ready for new topic pass`
+        : `${doc.docName} (no stored text — upload file if running a new scan)`
+    );
+    setDocSourceText(doc.extractedText || '');
+    setSelectedPassId('');
+    setDocTopicQuery('');
+    setDocMatches([]);
+    setDocStep('input');
+  }, []);
+
+  const handleLoadPassIntoStep2 = useCallback((doc: MandalaLibraryDocument, pass: MandalaTopicPass) => {
+    setDocAiError(null);
+    setSelectedLibraryDocId(doc.id);
+    setSelectedPassId(pass.id);
+    setDocFileName(doc.docName);
+    setDocFileStatus(doc.docSummary);
+    setDocSourceText(doc.extractedText || '');
+    setDocTopicQuery(pass.topicQuery);
+    setDocMaxBuckets(pass.maxBuckets || 2);
+    setDocMatches(pass.matches.map((m) => ({ ...m })));
     setDocStep('confirm');
   }, []);
 
-  const handleDeleteActiveScanCache = useCallback(() => {
-    deleteScanCache();
-    setActiveScanCache(null);
-    setDocMatches([]);
-    setDocStep('input');
-    setDocAiError(null);
-    setSyncStatus('SCAN CACHE DELETED');
+  const handleRenameLibraryDoc = useCallback(async (doc: MandalaLibraryDocument) => {
+    const nextName = window.prompt('Rename saved document:', doc.docName);
+    if (!nextName || !nextName.trim() || nextName.trim() === doc.docName) return;
+    const updated = await saveLibraryDocument({ ...doc, docName: nextName.trim() });
+    setLibraryDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+    setDocFileName(updated.docName);
+    setSyncStatus(`RENAMED DOC: ${updated.docName}`);
   }, []);
 
-  const handleSaveActiveScanCache = useCallback(() => {
-    if (!activeScanCache) return;
-    const savedName = exportScanCacheToFile(activeScanCache);
-    setSyncStatus(`SAVED SCAN CACHE: ${savedName}`);
-  }, [activeScanCache]);
+  const handleDeleteLibraryDoc = useCallback(async (doc: MandalaLibraryDocument) => {
+    if (!window.confirm(`Delete "${doc.docName}" and all ${doc.passes.length} saved pass(es) from local library?`)) {
+      return;
+    }
+    await deleteLibraryDocument(doc.id);
+    const remaining = libraryDocs.filter((d) => d.id !== doc.id);
+    setLibraryDocs(remaining);
+    const nextDoc = remaining[0] || null;
+    if (nextDoc) {
+      handleSelectLibraryDoc(nextDoc);
+    } else {
+      setSelectedLibraryDocId('');
+      setSelectedPassId('');
+      setDocSourceText('');
+      setDocFileName('');
+      setDocMatches([]);
+      setDocStep('input');
+      setDocFileStatus('Supports .md, .txt, .docx, and 200+ page .pdf (Full Document)');
+    }
+    setSyncStatus(`DELETED DOC: ${doc.docName}`);
+  }, [handleSelectLibraryDoc, libraryDocs]);
 
-  const handleOpenScanCacheFile = useCallback((file: File) => {
+  const handleRenameLibraryPass = useCallback(async (doc: MandalaLibraryDocument, pass: MandalaTopicPass) => {
+    const nextName = window.prompt('Rename topic pass:', pass.passName);
+    if (!nextName || !nextName.trim() || nextName.trim() === pass.passName) return;
+    const updatedPasses = doc.passes.map((p) =>
+      p.id === pass.id ? { ...p, passName: nextName.trim() } : p
+    );
+    const updatedDoc = await saveLibraryDocument({ ...doc, passes: updatedPasses });
+    setLibraryDocs((prev) => prev.map((d) => (d.id === updatedDoc.id ? updatedDoc : d)));
+    setSyncStatus(`RENAMED PASS: ${nextName.trim()}`);
+  }, []);
+
+  const handleDeleteLibraryPass = useCallback(async (doc: MandalaLibraryDocument, pass: MandalaTopicPass) => {
+    if (!window.confirm(`Delete topic pass "${pass.passName}" from "${doc.docName}"?`)) return;
+    const updatedPasses = doc.passes.filter((p) => p.id !== pass.id);
+    const updatedDoc = await saveLibraryDocument({ ...doc, passes: updatedPasses });
+    setLibraryDocs((prev) => prev.map((d) => (d.id === updatedDoc.id ? updatedDoc : d)));
+    const nextPass = updatedPasses[0] || null;
+    setSelectedPassId(nextPass ? nextPass.id : '');
+    if (nextPass) {
+      setDocMatches(nextPass.matches.map((m) => ({ ...m })));
+    } else {
+      setDocMatches([]);
+      setDocStep('input');
+    }
+    setSyncStatus(`DELETED PASS: ${pass.passName}`);
+  }, []);
+
+  const handleExportLibraryDocFile = useCallback((doc: MandalaLibraryDocument) => {
+    const savedName = exportLibraryDocumentToFile(doc);
+    setSyncStatus(`SAVED DOC BUNDLE: ${savedName}`);
+  }, []);
+
+  const handleImportLibraryDocFile = useCallback((file: File) => {
     const reader = new FileReader();
-    reader.onload = (ev) => {
+    reader.onload = async (ev) => {
       try {
-        const parsed = parseScanCacheFile(String(ev.target?.result || ''), file.name);
-        saveScanCache(parsed);
-        setActiveScanCache(parsed);
-        handleLoadCachedScanIntoStep2(parsed);
-        setSyncStatus(`LOADED SCAN CACHE: ${parsed.docName}`);
+        const parsed = parseLibraryDocumentFile(String(ev.target?.result || ''), file.name);
+        const saved = await saveLibraryDocument(parsed);
+        setLibraryDocs((prev) => [saved, ...prev.filter((d) => d.id !== saved.id)]);
+        handleSelectLibraryDoc(saved);
+        if (saved.passes.length) {
+          handleLoadPassIntoStep2(saved, saved.passes[0]);
+        }
+        setSyncStatus(`IMPORTED DOC: ${saved.docName}`);
       } catch (err) {
-        setDocAiError(err instanceof Error ? err.message : 'Could not open scan cache file.');
+        setDocAiError(err instanceof Error ? err.message : 'Could not open document bundle.');
       }
     };
     reader.readAsText(file);
-  }, [handleLoadCachedScanIntoStep2]);
+  }, [handleLoadPassIntoStep2, handleSelectLibraryDoc]);
 
-  // Pass 1: Online-Only AI Semantic Scan via Tool-Level Saved Process Model (Persists Active Scan Cache)
+  const handleSyncDocToCloud = useCallback(async (doc: MandalaLibraryDocument) => {
+    if (!isOnline) {
+      setDocAiError('Internet connection required to sync Document Library to Cloud.');
+      return;
+    }
+    setDocAiError(null);
+    setDocBusy(`Syncing "${doc.docName}" + ${doc.passes.length} pass(es) to Cloud…`);
+    try {
+      const synced = await syncLibraryDocumentToCloud(doc);
+      setLibraryDocs((prev) => prev.map((d) => (d.id === synced.id ? synced : d)));
+      setSyncStatus(`SYNCED DOC TO CLOUD: ${synced.docName}`);
+    } catch (err) {
+      setDocAiError(err instanceof Error ? err.message : 'Cloud sync failed.');
+    } finally {
+      setDocBusy(null);
+    }
+  }, [isOnline]);
+
+  const handleOpenCloudLibraryPicker = useCallback(async () => {
+    if (!isOnline) {
+      setDocAiError('Internet connection required to list Cloud documents.');
+      return;
+    }
+    setDocAiError(null);
+    setDocBusy('Checking Cloud Mandala-Scans library…');
+    try {
+      const entries = await listCloudLibraryDocuments();
+      setCloudLibraryList(entries);
+      setCloudLibraryOpen(true);
+      if (!entries.length) {
+        setDocAiError('No synced documents found in Cloud Mandala-Scans folder yet.');
+      }
+    } catch (err) {
+      setDocAiError(err instanceof Error ? err.message : 'Could not list Cloud documents.');
+    } finally {
+      setDocBusy(null);
+    }
+  }, [isOnline]);
+
+  const handlePullCloudLibraryDoc = useCallback(async (entry: CloudLibraryIndexEntry) => {
+    setDocAiError(null);
+    setDocBusy(`Downloading "${entry.docName}" from Cloud…`);
+    try {
+      const pulled = await pullLibraryDocumentFromCloud(entry);
+      setLibraryDocs((prev) => [pulled, ...prev.filter((d) => d.id !== pulled.id)]);
+      setCloudLibraryOpen(false);
+      handleSelectLibraryDoc(pulled);
+      if (pulled.passes.length) {
+        handleLoadPassIntoStep2(pulled, pulled.passes[0]);
+      }
+      setSyncStatus(`PULLED FROM CLOUD: ${pulled.docName}`);
+    } catch (err) {
+      setDocAiError(err instanceof Error ? err.message : 'Could not pull document from Cloud.');
+    } finally {
+      setDocBusy(null);
+    }
+  }, [handleLoadPassIntoStep2, handleSelectLibraryDoc]);
+
+  // Pass 1: Online-Only AI Semantic Scan — Saves Document + Named Pass into IndexedDB Library
   const handleScanDocument = useCallback(async () => {
     setDocAiError(null);
     if (!isOnline) {
@@ -1562,7 +1741,7 @@ export default function App() {
       return;
     }
     if (!docSourceText.trim()) {
-      setDocAiError('Upload a document or paste text first.');
+      setDocAiError('Upload a document, pick a saved document from your library, or paste text first.');
       return;
     }
     const scanModel = resolveMandalaStageModel('scan');
@@ -1591,18 +1770,51 @@ export default function App() {
       setDocMatches(found);
       setDocStep('confirm');
       if (found.length) {
-        const nextCache: MandalaScanCache = {
-          version: 1,
-          savedAt: new Date().toLocaleString(),
-          docName: docFileName || 'Pasted Document',
-          docSummary: docFileStatus,
+        const resolvedDocName = (docFileName || activeLibraryDoc?.docName || 'Pasted Document').trim();
+        const passLabel =
+          docTopicQuery.trim().slice(0, 44) ||
+          found[0].queryTopic ||
+          `Pass ${(activeLibraryDoc?.passes.length || 0) + 1}`;
+        const newPass: MandalaTopicPass = {
+          id: `pass_${Date.now()}`,
+          passName: passLabel,
           topicQuery: docTopicQuery,
           maxBuckets: effectiveBuckets,
           scanModelLabel: modelLabel,
+          createdAt: new Date().toLocaleString(),
           matches: found,
         };
-        saveScanCache(nextCache);
-        setActiveScanCache(nextCache);
+
+        const existingDoc =
+          libraryDocs.find((d) => d.id === selectedLibraryDocId) ||
+          libraryDocs.find((d) => d.docName.toLowerCase() === resolvedDocName.toLowerCase());
+
+        const nextDocRecord: MandalaLibraryDocument = existingDoc
+          ? {
+              ...existingDoc,
+              docName: resolvedDocName,
+              docSummary: docFileStatus || existingDoc.docSummary,
+              extractedText: docSourceText || existingDoc.extractedText,
+              passes: [
+                newPass,
+                ...existingDoc.passes.filter(
+                  (p) => p.passName.toLowerCase() !== passLabel.toLowerCase()
+                ),
+              ],
+            }
+          : {
+              id: `doc_${Date.now()}`,
+              docName: resolvedDocName,
+              docSummary: docFileStatus,
+              extractedText: docSourceText,
+              updatedAt: new Date().toLocaleString(),
+              passes: [newPass],
+            };
+
+        const savedDoc = await saveLibraryDocument(nextDocRecord);
+        setLibraryDocs((prev) => [savedDoc, ...prev.filter((d) => d.id !== savedDoc.id)]);
+        setSelectedLibraryDocId(savedDoc.id);
+        setSelectedPassId(newPass.id);
       } else {
         setDocAiError('The AI model did not find sections matching that description. Try broadening your request.');
       }
@@ -1612,9 +1824,20 @@ export default function App() {
       if (importAbortRef.current === controller) importAbortRef.current = null;
       setDocBusy(null);
     }
-  }, [docFileName, docFileStatus, docMaxBuckets, docSourceText, docTargetMode, docTopicQuery, isOnline]);
+  }, [
+    activeLibraryDoc,
+    docFileName,
+    docFileStatus,
+    docMaxBuckets,
+    docSourceText,
+    docTargetMode,
+    docTopicQuery,
+    isOnline,
+    libraryDocs,
+    selectedLibraryDocId,
+  ]);
 
-  // Pass 2: Online-Only AI Content Tree -> Smart Mindmap (Explicit Depth 2/3/4 & Width, Re-runnable from Cache)
+  // Pass 2: Online-Only AI Content Tree -> Smart Mindmap (True Theme Partitioning + Duplicate Tab Safeguard)
   const handleRunDocImport = useCallback(async () => {
     setDocAiError(null);
     if (!isOnline) {
@@ -1633,40 +1856,57 @@ export default function App() {
       return;
     }
 
-    // Persist any checkbox toggles back into the active scan cache
-    if (activeScanCache) {
-      const updatedCache: MandalaScanCache = {
-        ...activeScanCache,
-        maxBuckets: docTargetMode === 'tabs' ? docMaxBuckets : 1,
-        matches: docMatches,
-      };
-      saveScanCache(updatedCache);
-      setActiveScanCache(updatedCache);
+    // Persist any checkbox toggles back into the active library pass
+    if (activeLibraryDoc && activeLibraryPass) {
+      const updatedPasses = activeLibraryDoc.passes.map((p) =>
+        p.id === activeLibraryPass.id
+          ? {
+              ...p,
+              maxBuckets: docTargetMode === 'tabs' ? docMaxBuckets : 1,
+              matches: docMatches,
+            }
+          : p
+      );
+      void saveLibraryDocument({ ...activeLibraryDoc, passes: updatedPasses })
+        .then((savedDoc) => {
+          setLibraryDocs((prev) => prev.map((d) => (d.id === savedDoc.id ? savedDoc : d)));
+        })
+        .catch(() => {});
     }
 
     const fallbackName =
       docTopicQuery.trim().split(/[,\n]+/)[0]?.trim().slice(0, 32) ||
       rawConfirmed[0].queryTopic ||
       'Document Summary';
-    const confirmed =
-      docTargetMode === 'tabs'
-        ? consolidateMatches(rawConfirmed, docMaxBuckets, fallbackName)
-        : rawConfirmed;
 
     const s = stateRef.current;
     const ctx = canvasRef.current?.getContext('2d');
     const controller = new AbortController();
     importAbortRef.current = controller;
-    setDocBusy(`AI synthesizing ${docMaxDepth}-level map with ${synthModel.model.label || synthModel.model.id}…`);
 
     try {
       if (docTargetMode === 'tabs') {
+        let partitioned: ScannedSectionMatch[] = rawConfirmed;
+        if (docMaxBuckets > 1) {
+          setDocBusy(`Partitioning ${rawConfirmed.length} sections into up to ${docMaxBuckets} distinct maps…`);
+          partitioned = await aiPartitionMatchesIntoThemes(
+            rawConfirmed,
+            docMaxBuckets,
+            synthModel.model.id,
+            fallbackName,
+            controller.signal
+          );
+        } else {
+          partitioned = consolidateMatches(rawConfirmed, 1, fallbackName);
+        }
+
         const grouped = new Map<string, ScannedSectionMatch[]>();
-        for (const m of confirmed) {
+        for (const m of partitioned) {
           const list = grouped.get(m.queryTopic) || [];
           list.push(m);
           grouped.set(m.queryTopic, list);
         }
+
         const createdTabs: WorkbookTab[] = [];
         let tabIdx = 0;
         for (const [topic, items] of grouped.entries()) {
@@ -1703,26 +1943,78 @@ export default function App() {
         }
 
         if (createdTabs.length > 0) {
-          setWorkbookTabs((prev) => {
-            const next = [...prev, ...createdTabs];
-            try {
-              localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(next));
-            } catch {
-              // ignore
+          const existingTitles = new Set(workbookTabs.map((t) => t.title.trim().toLowerCase()));
+          const hasCollision = createdTabs.some((ct) => existingTitles.has(ct.title.trim().toLowerCase()));
+          let replaceExisting = false;
+          if (hasCollision) {
+            replaceExisting = window.confirm(
+              'A workbook tab with this name already exists.
+
+Click OK to REPLACE the existing tab(s), or Cancel to create new versioned tab(s) (v2).'
+            );
+          }
+
+          let nextTabs = [...workbookTabs];
+          const finalCreated: WorkbookTab[] = [];
+
+          for (const ct of createdTabs) {
+            const matchIdx = nextTabs.findIndex(
+              (t) => t.title.trim().toLowerCase() === ct.title.trim().toLowerCase()
+            );
+            if (matchIdx !== -1 && replaceExisting) {
+              archiveTabToRecents(nextTabs[matchIdx]);
+              const replaced: WorkbookTab = { ...ct, id: nextTabs[matchIdx].id };
+              nextTabs[matchIdx] = replaced;
+              finalCreated.push(replaced);
+            } else if (matchIdx !== -1 && !replaceExisting) {
+              let ver = 2;
+              let candidateTitle = `${ct.title} (v${ver})`;
+              while (nextTabs.some((t) => t.title.trim().toLowerCase() === candidateTitle.toLowerCase())) {
+                ver += 1;
+                candidateTitle = `${ct.title} (v${ver})`;
+              }
+              const parsed = parseMMString(ct.mm, s.palette);
+              let updatedMM = ct.mm;
+              if (parsed) {
+                const tempState: MindmapState = {
+                  ...s,
+                  mapId: ct.id,
+                  mapTitle: candidateTitle,
+                  mapSubtitle: parsed.mapSubtitle,
+                  layoutMode: parsed.layoutMode || 'radial',
+                  nodes: parsed.nodes,
+                  stickies: parsed.stickies,
+                  sketches: parsed.sketches,
+                };
+                updatedMM = serializeMMWithHidden(tempState, []);
+              }
+              const versioned: WorkbookTab = { ...ct, title: candidateTitle, mm: updatedMM };
+              nextTabs.push(versioned);
+              finalCreated.push(versioned);
+            } else {
+              nextTabs.push(ct);
+              finalCreated.push(ct);
             }
-            return next;
-          });
+          }
+
+          setWorkbookTabs(nextTabs);
+          try {
+            localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(nextTabs));
+          } catch {
+            // ignore
+          }
           closeDocModal();
-          switchWorkbookTab(createdTabs[0]);
-          setSyncStatus(`AI BUILT ${createdTabs.length} WORKBOOK TAB(S)`);
+          switchWorkbookTab(finalCreated[0]);
+          setSyncStatus(`AI BUILT ${finalCreated.length} WORKBOOK TAB(S)`);
           return;
         }
       }
 
       // Single-map mode (Replace Map or Attach to Selected Node)
+      setDocBusy(`AI synthesizing ${docMaxDepth}-level map with ${synthModel.model.label || synthModel.model.id}…`);
       const generated = await aiBuildSmartTree(
         fallbackName,
-        confirmed,
+        rawConfirmed,
         synthModel.model.id,
         s.palette,
         {
@@ -1769,7 +2061,9 @@ export default function App() {
       setDocBusy(null);
     }
   }, [
-    activeScanCache,
+    activeLibraryDoc,
+    activeLibraryPass,
+    archiveTabToRecents,
     archiveToRecents,
     closeDocModal,
     docAutoFold,
@@ -1785,6 +2079,7 @@ export default function App() {
     pushHistory,
     switchWorkbookTab,
     updateHiddenArtifacts,
+    workbookTabs,
   ]);
 
   // Pointer & Gesture Event Handlers (Strict Node vs Pan vs Multitouch + Long-Press)
@@ -2980,289 +3275,439 @@ export default function App() {
         </div>
       )}
 
-      {/* Document-to-Mindmap Modal (Managed Single Scan Cache + Explicit Depth 2/3/4 & Width) */}
+      {/* Document-to-Mindmap Modal (Persistent Named Document & Multi-Pass Library + Sticky Footer) */}
       {docModalOpen && (
-        <div className="modal-backdrop" onClick={() => !docBusy && closeDocModal()}>
-          <div className="modal-card" style={{ maxHeight: '90vh', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <span className="modal-title">AI Document Import</span>
+        <div
+          className="modal-backdrop"
+          style={{ zIndex: 4000 }}
+          onClick={() => !docBusy && closeDocModal()}
+        >
+          <div
+            className="modal-card"
+            style={{
+              maxHeight: '88vh',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              padding: 0,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Fixed Modal Header */}
+            <div className="modal-header" style={{ padding: '14px 18px', borderBottom: '1px solid var(--stone-border, #D5CBB8)', flexShrink: 0 }}>
+              <span className="modal-title">AI Document Import &amp; Multi-Pass Library</span>
               <button className="btn" onClick={closeDocModal}>✕</button>
             </div>
 
-            {!isOnline && (
-              <div className="folder-bar" style={{ borderColor: 'var(--brand-coral)', color: 'var(--brand-coral)' }}>
-                <strong style={{ fontSize: 13 }}>
-                  Internet connection required for the AI model to analyze documents.
-                </strong>
-              </div>
-            )}
+            {/* Scrollable Body */}
+            <div style={{ flex: 1, overflowY: 'auto', minHeight: 0, padding: '14px 18px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {!isOnline && (
+                <div className="folder-bar" style={{ borderColor: 'var(--brand-coral)', color: 'var(--brand-coral)' }}>
+                  <strong style={{ fontSize: 13 }}>
+                    Internet connection required for the AI model to analyze documents.
+                  </strong>
+                </div>
+              )}
 
-            {/* Read-Only App-Level Vault & Process Model Summary */}
-            <div className="folder-bar" style={{ flexWrap: 'wrap', gap: 8 }}>
-              <div style={{ flex: 1, minWidth: 220 }}>
-                <strong style={{ fontSize: 12.5, display: 'block' }}>
-                  {vaultSummary.isUnlocked
-                    ? `🔓 Vault Unlocked · ${vaultSummary.vaultName}`
-                    : vaultSummary.status === 'locked'
-                      ? `🔒 Vault Locked · ${vaultSummary.vaultName}`
-                      : '🔒 No Key Vault Unlocked'}
-                </strong>
-                <span className="file-meta" style={{ display: 'block', marginTop: 2 }}>
-                  {vaultReady
-                    ? `Scan: ${resolvedScanModel?.model.label || resolvedScanModel?.model.id || 'Unassigned'} · Build: ${resolvedSynthModel?.model.label || resolvedSynthModel?.model.id || 'Unassigned'}`
-                    : 'Configure your Key Vault, Kosh Models & Process Allocation in Keys & AI.'}
-                </span>
-              </div>
-              <button className="btn" onClick={() => setKeyVaultModalOpen(true)}>
-                ⚙ Keys &amp; AI
-              </button>
-            </div>
-
-            {/* Managed Single Pass-1 Scan Cache Strip (Rebuild / Save / Open / Delete) */}
-            <div
-              className="folder-bar"
-              style={{
-                flexWrap: 'wrap',
-                gap: 8,
-                background: activeScanCache ? 'rgba(74, 107, 93, 0.08)' : undefined,
-                borderColor: activeScanCache ? '#4A6B5D' : undefined,
-              }}
-            >
-              <div style={{ flex: 1, minWidth: 200 }}>
-                <span className="file-meta">Active Pass-1 Scan Cache (Rebuild without re-scanning)</span>
-                <strong style={{ fontSize: 12.5, display: 'block' }}>
-                  {activeScanCache
-                    ? `📦 ${activeScanCache.docName} · ${activeScanCache.matches.length} section(s) · ${activeScanCache.savedAt}`
-                    : 'No active scan cache'}
-                </strong>
-              </div>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {activeScanCache && docStep === 'input' && (
-                  <button
-                    className="btn btn-primary"
-                    style={{ fontSize: 11.5, padding: '4px 9px' }}
-                    disabled={Boolean(docBusy)}
-                    onClick={() => handleLoadCachedScanIntoStep2(activeScanCache)}
-                  >
-                    ▶ Rebuild (0 Scan Tokens)
-                  </button>
-                )}
-                {activeScanCache && (
-                  <button
-                    className="btn"
-                    style={{ fontSize: 11.5, padding: '4px 8px' }}
-                    disabled={Boolean(docBusy)}
-                    title="Save scan cache to disk (.mandala-scan.json)"
-                    onClick={handleSaveActiveScanCache}
-                  >
-                    💾 Save
-                  </button>
-                )}
-                <button
-                  className="btn"
-                  style={{ fontSize: 11.5, padding: '4px 8px' }}
-                  disabled={Boolean(docBusy)}
-                  title="Open a saved .mandala-scan.json cache file"
-                  onClick={() => scanCacheFileInputRef.current?.click()}
-                >
-                  📂 Open
+              {/* Read-Only App-Level Vault & Process Model Summary */}
+              <div className="folder-bar" style={{ flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ flex: 1, minWidth: 220 }}>
+                  <strong style={{ fontSize: 12.5, display: 'block' }}>
+                    {vaultSummary.isUnlocked
+                      ? `🔓 Vault Unlocked · ${vaultSummary.vaultName}`
+                      : vaultSummary.status === 'locked'
+                        ? `🔒 Vault Locked · ${vaultSummary.vaultName}`
+                        : '🔒 No Key Vault Unlocked'}
+                  </strong>
+                  <span className="file-meta" style={{ display: 'block', marginTop: 2 }}>
+                    {vaultReady
+                      ? `Scan: ${resolvedScanModel?.model.label || resolvedScanModel?.model.id || 'Unassigned'} · Build: ${resolvedSynthModel?.model.label || resolvedSynthModel?.model.id || 'Unassigned'}`
+                      : 'Configure your Key Vault, Kosh Models & Process Allocation in Keys & AI.'}
+                  </span>
+                </div>
+                <button className="btn" onClick={() => setKeyVaultModalOpen(true)}>
+                  ⚙ Keys &amp; AI
                 </button>
-                {activeScanCache && (
-                  <button
-                    className="btn"
-                    style={{ fontSize: 11.5, padding: '4px 8px', color: '#8E2D1E' }}
-                    disabled={Boolean(docBusy)}
-                    title="Delete active scan cache"
-                    onClick={() => {
-                      if (window.confirm(`Delete cached scan for "${activeScanCache.docName}"?`)) {
-                        handleDeleteActiveScanCache();
+              </div>
+
+              {/* Persistent Named Document & Multi-Pass Library (IndexedDB + Cloud Sync) */}
+              <div
+                className="folder-bar"
+                style={{
+                  flexDirection: 'column',
+                  alignItems: 'stretch',
+                  gap: 8,
+                  background: activeLibraryDoc ? 'rgba(74, 107, 93, 0.08)' : undefined,
+                  borderColor: activeLibraryDoc ? '#4A6B5D' : undefined,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                  <span className="file-meta" style={{ fontWeight: 700 }}>
+                    📚 Saved Document Library ({libraryDocs.length} doc{libraryDocs.length === 1 ? '' : 's'} stored locally · Cross-Device Cloud Sync)
+                  </span>
+                  <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                    <button
+                      className="btn"
+                      style={{ fontSize: 11, padding: '3px 8px' }}
+                      disabled={Boolean(docBusy) || !isOnline}
+                      title="List & pull synced documents from Google Drive / OneDrive (Mandala-Scans)"
+                      onClick={() => void handleOpenCloudLibraryPicker()}
+                    >
+                      ☁ Pull Cloud
+                    </button>
+                    <button
+                      className="btn"
+                      style={{ fontSize: 11, padding: '3px 8px' }}
+                      disabled={Boolean(docBusy)}
+                      title="Import a saved .mandala-doc.json bundle"
+                      onClick={() => scanCacheFileInputRef.current?.click()}
+                    >
+                      📂 Open File
+                    </button>
+                  </div>
+                </div>
+
+                {/* Saved Document Selector + Document Admin Actions */}
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <select
+                    className="palette-select"
+                    style={{ flex: 1, minWidth: 210 }}
+                    value={selectedLibraryDocId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) {
+                        setSelectedLibraryDocId('');
+                        setSelectedPassId('');
+                        setDocFileName('');
+                        setDocSourceText('');
+                        setDocMatches([]);
+                        setDocStep('input');
+                        setDocFileStatus('Supports .md, .txt, .docx, and 200+ page .pdf (Full Document)');
+                        return;
                       }
+                      const found = libraryDocs.find((d) => d.id === val);
+                      if (found) handleSelectLibraryDoc(found);
                     }}
                   >
-                    🗑 Delete
-                  </button>
-                )}
-              </div>
-              <input
-                ref={scanCacheFileInputRef}
-                type="file"
-                accept=".json,.mandala-scan.json"
-                style={{ display: 'none' }}
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) handleOpenScanCacheFile(file);
-                  e.target.value = '';
-                }}
-              />
-            </div>
+                    <option value="">-- New Document (Upload Below) --</option>
+                    {libraryDocs.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.docName} ({d.passes.length} pass{d.passes.length === 1 ? '' : 'es'}{d.extractedText ? ` · ${Math.round(d.extractedText.length / 1000)}k chars` : ''})
+                      </option>
+                    ))}
+                  </select>
 
-            {docStep === 'input' && (
-              <div className="folder-bar">
-                <div>
-                  <span className="file-meta">Upload .md, .txt, .docx, or 200+ page .pdf</span>
-                  <span className="file-meta" style={{ color: 'var(--graphite-ink)' }}>{docFileStatus}</span>
+                  {activeLibraryDoc && (
+                    <>
+                      <button
+                        className="btn"
+                        style={{ fontSize: 11, padding: '4px 8px' }}
+                        disabled={Boolean(docBusy)}
+                        title="Rename saved document"
+                        onClick={() => void handleRenameLibraryDoc(activeLibraryDoc)}
+                      >
+                        ✎ Rename
+                      </button>
+                      <button
+                        className="btn"
+                        style={{ fontSize: 11, padding: '4px 8px' }}
+                        disabled={Boolean(docBusy) || !isOnline}
+                        title="Sync extracted document + all passes to Google Drive / OneDrive"
+                        onClick={() => void handleSyncDocToCloud(activeLibraryDoc)}
+                      >
+                        ☁ Sync
+                      </button>
+                      <button
+                        className="btn"
+                        style={{ fontSize: 11, padding: '4px 8px' }}
+                        disabled={Boolean(docBusy)}
+                        title="Download .mandala-doc.json backup"
+                        onClick={() => handleExportLibraryDocFile(activeLibraryDoc)}
+                      >
+                        💾 Save
+                      </button>
+                      <button
+                        className="btn"
+                        style={{ fontSize: 11, padding: '4px 8px', color: '#8E2D1E' }}
+                        disabled={Boolean(docBusy)}
+                        title="Delete document & passes from local library"
+                        onClick={() => void handleDeleteLibraryDoc(activeLibraryDoc)}
+                      >
+                        🗑
+                      </button>
+                    </>
+                  )}
                 </div>
-                <button
-                  className="btn btn-ink"
-                  disabled={Boolean(docBusy)}
-                  onClick={() => {
-                    if (activeScanCache) {
-                      const clearOld = window.confirm(
-                        `A scan cache for "${activeScanCache.docName}" is active. Clear the old cache and load a new document?
-(Tip: Cancel and click "💾 Save" first if you want to keep it.)`
-                      );
-                      if (!clearOld) return;
-                      handleDeleteActiveScanCache();
-                    }
-                    docFileInputRef.current?.click();
-                  }}
-                >
-                  Choose File…
-                </button>
+
+                {/* Cloud Library Picker Drawer */}
+                {cloudLibraryOpen && (
+                  <div style={{ background: '#FFFFFF', border: '1px solid var(--stone-border, #D5CBB8)', borderRadius: 6, padding: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ fontSize: 12 }}>☁ Synced Documents in Cloud (Mandala-Scans)</strong>
+                      <button className="btn" style={{ padding: '1px 6px', fontSize: 11 }} onClick={() => setCloudLibraryOpen(false)}>✕</button>
+                    </div>
+                    {cloudLibraryList.length === 0 ? (
+                      <span className="file-meta">No documents synced to Cloud yet.</span>
+                    ) : (
+                      cloudLibraryList.map((entry) => (
+                        <div key={entry.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 12, borderTop: '1px solid #EFECE4', paddingTop: 4 }}>
+                          <div>
+                            <strong>{entry.docName}</strong>
+                            <span className="file-meta" style={{ display: 'block' }}>{entry.passCount} pass(es) • {entry.updatedAt}</span>
+                          </div>
+                          <button
+                            className="btn btn-ink"
+                            style={{ fontSize: 11, padding: '3px 8px' }}
+                            disabled={Boolean(docBusy)}
+                            onClick={() => void handlePullCloudLibraryDoc(entry)}
+                          >
+                            Load
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {/* Saved Topic Passes for Active Document (Recall Past Pass or Start New Topic Pass on Stored Pages) */}
+                {activeLibraryDoc && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, borderTop: '1px solid rgba(0,0,0,0.08)', paddingTop: 6 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                      <span className="file-meta">
+                        Topic Passes for <strong>{activeLibraryDoc.docName}</strong>:
+                      </span>
+                      <button
+                        className="btn"
+                        style={{ fontSize: 11, padding: '3px 8px' }}
+                        disabled={Boolean(docBusy)}
+                        onClick={() => handleStartNewTopicPassOnDoc(activeLibraryDoc)}
+                      >
+                        + New Topic Pass (Same Doc)
+                      </button>
+                    </div>
+
+                    {activeLibraryDoc.passes.length > 0 && (
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <select
+                          className="palette-select"
+                          style={{ flex: 1, minWidth: 200 }}
+                          value={selectedPassId}
+                          onChange={(e) => {
+                            const p = activeLibraryDoc.passes.find((x) => x.id === e.target.value);
+                            if (p) handleLoadPassIntoStep2(activeLibraryDoc, p);
+                          }}
+                        >
+                          <option value="">-- Select a Saved Topic Pass --</option>
+                          {activeLibraryDoc.passes.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.passName} ({p.matches.length} sections · {p.createdAt})
+                            </option>
+                          ))}
+                        </select>
+
+                        {activeLibraryPass && (
+                          <>
+                            <button
+                              className="btn btn-primary"
+                              style={{ fontSize: 11, padding: '4px 9px' }}
+                              disabled={Boolean(docBusy)}
+                              onClick={() => handleLoadPassIntoStep2(activeLibraryDoc, activeLibraryPass)}
+                            >
+                              ▶ Recall Pass (0 Scan Tokens)
+                            </button>
+                            <button
+                              className="btn"
+                              style={{ fontSize: 11, padding: '4px 8px' }}
+                              disabled={Boolean(docBusy)}
+                              title="Rename pass"
+                              onClick={() => void handleRenameLibraryPass(activeLibraryDoc, activeLibraryPass)}
+                            >
+                              ✎
+                            </button>
+                            <button
+                              className="btn"
+                              style={{ fontSize: 11, padding: '4px 8px', color: '#8E2D1E' }}
+                              disabled={Boolean(docBusy)}
+                              title="Delete pass"
+                              onClick={() => void handleDeleteLibraryPass(activeLibraryDoc, activeLibraryPass)}
+                            >
+                              🗑
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <input
-                  ref={docFileInputRef}
+                  ref={scanCacheFileInputRef}
                   type="file"
-                  accept=".md,.txt,.docx,.pdf,.html,.htm"
+                  accept=".json,.mandala-doc.json,.mandala-scan.json"
                   style={{ display: 'none' }}
-                  onChange={async (e) => {
+                  onChange={(e) => {
                     const file = e.target.files?.[0];
-                    if (!file) return;
-                    setDocFileName(file.name);
-                    setDocFileStatus(`Reading ${file.name}…`);
-                    setDocAiError(null);
-                    try {
-                      const res = await readDocumentFileToMarkdown(file, (msg) => setDocFileStatus(msg));
-                      setDocSourceText(res.text);
-                      setDocFileStatus(res.summary);
-                      setDocStep('input');
-                    } catch (err) {
-                      setDocFileStatus(err instanceof Error ? err.message : 'Error reading file');
-                    }
+                    if (file) handleImportLibraryDocFile(file);
                     e.target.value = '';
                   }}
                 />
               </div>
-            )}
 
-            {/* Target Mode & Auto-Fold Controls (Available on Both Scan & Rebuild Steps) */}
-            <div className="folder-bar" style={{ flexWrap: 'wrap', gap: 10 }}>
-              <div style={{ display: 'flex', gap: 10, fontSize: 12, flexWrap: 'wrap' }}>
-                <label><input type="radio" checked={docTargetMode === 'tabs'} onChange={() => setDocTargetMode('tabs')} /> Separate Workbook Tabs</label>
-                <label><input type="radio" checked={docTargetMode === 'replace'} onChange={() => setDocTargetMode('replace')} /> Replace Map</label>
-                <label><input type="radio" checked={docTargetMode === 'attach'} onChange={() => setDocTargetMode('attach')} /> Attach to Node</label>
-              </div>
-              <label style={{ fontSize: 12 }}>
-                <input type="checkbox" checked={docAutoFold} onChange={(e) => setDocAutoFold(e.target.checked)} /> Auto-fold Level 4 branches
-              </label>
-            </div>
-
-            {/* Explicit Structure Controls: Maps Cap, Max Depth (2/3/4), and Branch Width */}
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               {docStep === 'input' && (
-                <input
-                  type="text"
-                  className="text-input"
-                  style={{ flex: 1, minWidth: 220 }}
-                  value={docTopicQuery}
-                  onChange={(e) => setDocTopicQuery(e.target.value)}
-                  placeholder="Describe scope & exclusions (e.g. DC power, UPS & cooling only — exclude compute/storage)"
-                />
+                <div className="folder-bar">
+                  <div>
+                    <span className="file-meta">Upload New .md, .txt, .docx, or 200+ page .pdf</span>
+                    <span className="file-meta" style={{ color: 'var(--graphite-ink)' }}>{docFileStatus}</span>
+                  </div>
+                  <button
+                    className="btn btn-ink"
+                    disabled={Boolean(docBusy)}
+                    onClick={() => docFileInputRef.current?.click()}
+                  >
+                    Choose File…
+                  </button>
+                  <input
+                    ref={docFileInputRef}
+                    type="file"
+                    accept=".md,.txt,.docx,.pdf,.html,.htm"
+                    style={{ display: 'none' }}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      setSelectedLibraryDocId('');
+                      setSelectedPassId('');
+                      setDocFileName(file.name);
+                      setDocFileStatus(`Reading ${file.name}…`);
+                      setDocAiError(null);
+                      try {
+                        const res = await readDocumentFileToMarkdown(file, (msg) => setDocFileStatus(msg));
+                        setDocSourceText(res.text);
+                        setDocFileStatus(res.summary);
+                        setDocStep('input');
+                        // Immediately persist extracted text into IndexedDB under the document's name
+                        const savedDoc = await saveLibraryDocument({
+                          id: `doc_${Date.now()}`,
+                          docName: file.name,
+                          docSummary: res.summary,
+                          extractedText: res.text,
+                          updatedAt: new Date().toLocaleString(),
+                          passes: [],
+                        });
+                        setLibraryDocs((prev) => [savedDoc, ...prev.filter((d) => d.id !== savedDoc.id)]);
+                        setSelectedLibraryDocId(savedDoc.id);
+                      } catch (err) {
+                        setDocFileStatus(err instanceof Error ? err.message : 'Error reading file');
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                </div>
               )}
-              {docTargetMode === 'tabs' && (
+
+              {/* Target Mode & Auto-Fold Controls */}
+              <div className="folder-bar" style={{ flexWrap: 'wrap', gap: 10 }}>
+                <div style={{ display: 'flex', gap: 10, fontSize: 12, flexWrap: 'wrap' }}>
+                  <label><input type="radio" checked={docTargetMode === 'tabs'} onChange={() => setDocTargetMode('tabs')} /> Separate Workbook Tabs</label>
+                  <label><input type="radio" checked={docTargetMode === 'replace'} onChange={() => setDocTargetMode('replace')} /> Replace Map</label>
+                  <label><input type="radio" checked={docTargetMode === 'attach'} onChange={() => setDocTargetMode('attach')} /> Attach to Node</label>
+                </div>
+                <label style={{ fontSize: 12 }}>
+                  <input type="checkbox" checked={docAutoFold} onChange={(e) => setDocAutoFold(e.target.checked)} /> Auto-fold Level 4 branches
+                </label>
+              </div>
+
+              {/* Explicit Structure Controls: Maps Cap, Max Depth (2/3/4), and Branch Width */}
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                {docStep === 'input' && (
+                  <input
+                    type="text"
+                    className="text-input"
+                    style={{ flex: 1, minWidth: 220 }}
+                    value={docTopicQuery}
+                    onChange={(e) => setDocTopicQuery(e.target.value)}
+                    placeholder="Describe topic pass & exclusions (e.g. Commercials & BOQ only, or Legal & SLAs)"
+                  />
+                )}
+                {docTargetMode === 'tabs' && (
+                  <select
+                    className="palette-select"
+                    style={{ maxWidth: 165 }}
+                    title="Partition or consolidate sections into distinct maps"
+                    value={docMaxBuckets}
+                    onChange={(e) => setDocMaxBuckets(Number(e.target.value))}
+                  >
+                    <option value={1}>1 Consolidated Map</option>
+                    <option value={2}>2 Distinct Maps</option>
+                    <option value={3}>3 Distinct Maps</option>
+                    <option value={4}>4 Distinct Maps</option>
+                  </select>
+                )}
                 <select
                   className="palette-select"
-                  style={{ maxWidth: 165 }}
-                  title="Consolidate overlapping topics into fewer maps"
-                  value={docMaxBuckets}
-                  onChange={(e) => setDocMaxBuckets(Number(e.target.value))}
+                  style={{ maxWidth: 185 }}
+                  title="Maximum hierarchy depth below central root"
+                  value={docMaxDepth}
+                  onChange={(e) => setDocMaxDepth(Number(e.target.value) as TreeMaxDepth)}
                 >
-                  <option value={1}>1 Consolidated Map</option>
-                  <option value={2}>Up to 2 Maps</option>
-                  <option value={3}>Up to 3 Maps</option>
-                  <option value={4}>Up to 4 Maps</option>
+                  <option value={2}>Depth: 2 Levels (Brief)</option>
+                  <option value={3}>Depth: 3 Levels (Standard)</option>
+                  <option value={4}>Depth: 4 Levels (Deep)</option>
                 </select>
+                <select
+                  className="palette-select"
+                  style={{ maxWidth: 185 }}
+                  title="Number of primary branches around root"
+                  value={docBranchWidth}
+                  onChange={(e) => setDocBranchWidth(e.target.value as TreeBranchWidth)}
+                >
+                  <option value="focused">Width: Focused (3-4)</option>
+                  <option value="standard">Width: Standard (4-6)</option>
+                  <option value="broad">Width: Broad (6-8)</option>
+                </select>
+              </div>
+
+              {docAiError && (
+                <div style={{ padding: '8px 10px', borderRadius: 6, background: 'rgba(200,75,49,0.1)', border: '1px solid var(--brand-coral)', color: '#8E2D1E', fontSize: 12.5 }}>
+                  {docAiError}
+                </div>
               )}
-              <select
-                className="palette-select"
-                style={{ maxWidth: 185 }}
-                title="Maximum hierarchy depth below central root"
-                value={docMaxDepth}
-                onChange={(e) => setDocMaxDepth(Number(e.target.value) as TreeMaxDepth)}
-              >
-                <option value={2}>Depth: 2 Levels (Brief)</option>
-                <option value={3}>Depth: 3 Levels (Standard)</option>
-                <option value={4}>Depth: 4 Levels (Deep)</option>
-              </select>
-              <select
-                className="palette-select"
-                style={{ maxWidth: 185 }}
-                title="Number of primary branches around root"
-                value={docBranchWidth}
-                onChange={(e) => setDocBranchWidth(e.target.value as TreeBranchWidth)}
-              >
-                <option value="focused">Width: Focused (3-4)</option>
-                <option value="standard">Width: Standard (4-6)</option>
-                <option value="broad">Width: Broad (6-8)</option>
-              </select>
-            </div>
 
-            {docAiError && (
-              <div style={{ padding: '8px 10px', borderRadius: 6, background: 'rgba(200,75,49,0.1)', border: '1px solid var(--brand-coral)', color: '#8E2D1E', fontSize: 12.5 }}>
-                {docAiError}
-              </div>
-            )}
-
-            {docBusy && (
-              <div
-                style={{
-                  padding: '8px 10px',
-                  borderRadius: 6,
-                  background: 'var(--canvas-bg, #F3EFE6)',
-                  border: '1px solid var(--stone-border, #D5CBB8)',
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: 8,
-                }}
-              >
-                <span>⏳ {docBusy}</span>
-                <button className="btn btn-primary" style={{ padding: '3px 10px', fontSize: 11.5 }} onClick={handleStopImport}>
-                  ■ Stop
-                </button>
-              </div>
-            )}
-
-            {docStep === 'input' ? (
-              <>
-                <textarea
-                  className="text-input"
-                  rows={5}
-                  value={docSourceText}
-                  onChange={(e) => setDocSourceText(e.target.value)}
-                  placeholder="Paste document text or choose a .pdf / .docx / .md file above..."
-                />
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                  <button className="btn" onClick={docBusy ? handleStopImport : closeDocModal}>
-                    {docBusy ? 'Stop' : 'Cancel'}
-                  </button>
-                  <button
-                    className="btn btn-primary"
-                    disabled={!isOnline || Boolean(docBusy)}
-                    onClick={() => void handleScanDocument()}
-                  >
-                    1. AI Scan Document
+              {docBusy && (
+                <div
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 6,
+                    background: 'var(--canvas-bg, #F3EFE6)',
+                    border: '1px solid var(--stone-border, #D5CBB8)',
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                  }}
+                >
+                  <span>⏳ {docBusy}</span>
+                  <button className="btn btn-primary" style={{ padding: '3px 10px', fontSize: 11.5 }} onClick={handleStopImport}>
+                    ■ Stop
                   </button>
                 </div>
-              </>
-            ) : (
-              <>
+              )}
+
+              {docStep === 'input' ? (
+                <textarea
+                  className="text-input"
+                  rows={4}
+                  value={docSourceText}
+                  onChange={(e) => setDocSourceText(e.target.value)}
+                  placeholder="Paste document text, choose a file above, or pick a saved document from your library..."
+                />
+              ) : (
                 <div className="browser-col">
                   <div className="browser-col-header">
                     Confirmed Sections ({docMatches.filter((m) => m.confirmed).length} / {docMatches.length}) — Adjust Depth, Width, Maps or Build Model &amp; Rebuild Anytime
                   </div>
-                  <div className="file-list" style={{ maxHeight: 220 }}>
+                  <div className="file-list" style={{ maxHeight: 210 }}>
                     {docMatches.length === 0 ? (
                       <div className="file-row"><span className="file-meta">No matching sections found.</span></div>
                     ) : (
@@ -3287,8 +3732,39 @@ export default function App() {
                     )}
                   </div>
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                  <button className="btn" disabled={Boolean(docBusy)} onClick={() => setDocStep('input')}>← New / Edit Scan</button>
+              )}
+            </div>
+
+            {/* Pinned Sticky Action Footer (Always Visible & Unobstructed) */}
+            <div
+              style={{
+                padding: '12px 18px',
+                borderTop: '1px solid var(--stone-border, #D5CBB8)',
+                background: 'var(--surface-bg, #FAF8F4)',
+                display: 'flex',
+                justifyContent: 'flex-end',
+                gap: 8,
+                flexShrink: 0,
+              }}
+            >
+              {docStep === 'input' ? (
+                <>
+                  <button className="btn" onClick={docBusy ? handleStopImport : closeDocModal}>
+                    {docBusy ? 'Stop' : 'Cancel'}
+                  </button>
+                  <button
+                    className="btn btn-primary"
+                    disabled={!isOnline || Boolean(docBusy)}
+                    onClick={() => void handleScanDocument()}
+                  >
+                    1. AI Scan Document
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button className="btn" disabled={Boolean(docBusy)} onClick={() => setDocStep('input')}>
+                    ← New / Edit Pass
+                  </button>
                   <button
                     className="btn btn-primary"
                     disabled={!isOnline || Boolean(docBusy) || docMatches.filter((m) => m.confirmed).length === 0}
@@ -3296,9 +3772,9 @@ export default function App() {
                   >
                     2. Build {docMaxDepth}-Level Mindmap(s)
                   </button>
-                </div>
-              </>
-            )}
+                </>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -3508,7 +3984,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Unified Non-Overlapping Bottom Dock (Restore Tray + Workbook Tabs + Status & Zoom Footer) */}
+      {/* Unified Non-Overlapping Bottom Dock (Hidden while any modal is open so footer never covers modal buttons) */}
+      {!cloudModalOpen && !docModalOpen && !closeModalOpen && !sketchModal.open && !keyVaultModalOpen && !pendingCloseTab && (
       <div
         onClick={(e) => e.stopPropagation()}
         style={{
@@ -3516,7 +3993,7 @@ export default function App() {
           left: 0,
           right: 0,
           bottom: 0,
-          zIndex: 1200,
+          zIndex: 900,
           display: 'flex',
           flexDirection: 'column',
           gap: 6,
@@ -3714,6 +4191,7 @@ export default function App() {
           </div>
         </footer>
       </div>
+      )}
     </>
   );
 }

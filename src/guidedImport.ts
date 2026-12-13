@@ -139,8 +139,7 @@ async function runMandalaModel(
 }
 
 /**
- * Consolidates overlapping topic bucket labels so Mandala never creates
- * a dozen fragmented tabs when the user requested fewer maps.
+ * Consolidates overlapping topic bucket labels when there are MORE topics than maxBuckets.
  */
 export function consolidateMatches(
   matches: ScannedSectionMatch[],
@@ -184,6 +183,101 @@ export function consolidateMatches(
   });
 }
 
+/**
+ * Partitions confirmed sections into `targetMapCount` mutually exclusive themes
+ * when the user requests 2-4 maps (especially when rebuilding from a single-bucket scan),
+ * ensuring each section goes into AT MOST ONE map with a distinct theme title.
+ */
+export async function aiPartitionMatchesIntoThemes(
+  matches: ScannedSectionMatch[],
+  targetMapCount: number,
+  modelCatalogId: string,
+  fallbackBaseTitle: string,
+  signal?: AbortSignal
+): Promise<ScannedSectionMatch[]> {
+  if (targetMapCount <= 1 || matches.length <= 1) {
+    return consolidateMatches(matches, 1, fallbackBaseTitle);
+  }
+
+  const effectiveCount = Math.min(targetMapCount, matches.length);
+  const existingTopics = new Set(matches.map((m) => m.queryTopic.trim().toLowerCase()));
+
+  // If Pass 1 already produced at least effectiveCount distinct themes, consolidate cleanly without extra LLM call
+  if (existingTopics.size >= effectiveCount) {
+    return consolidateMatches(matches, effectiveCount, fallbackBaseTitle);
+  }
+
+  const catalogLines = matches
+    .map((m, idx) => `${idx}: "${m.heading}" (${m.pages}) — ${m.snippet}`)
+    .join('\n');
+
+  const systemPrompt = `You are a knowledge architect partitioning document sections into ${effectiveCount} mutually exclusive mindmaps.
+CRITICAL RULES:
+- Return ONLY valid JSON matching: { "themes": [{ "title": "Distinct 2-4 word theme title", "indices": [0, 1, ...] }] }
+- Create EXACTLY ${effectiveCount} distinct themes with clear, non-overlapping titles.
+- Assign EVERY section index (0 to ${matches.length - 1}) to AT MOST ONE theme so NO section or node is duplicated across maps.
+- Balance the sections logically by domain (e.g., Infrastructure vs. Operations/SLAs, or Technical vs. Commercial).`;
+
+  const userPrompt = `BASE TOPIC: ${fallbackBaseTitle}\n\nSECTIONS TO PARTITION INTO ${effectiveCount} DISTINCT MAPS:\n${catalogLines}`;
+
+  try {
+    const raw = await runMandalaModel(modelCatalogId, systemPrompt, userPrompt, signal);
+    const parsed = extractJsonObject<{
+      themes?: Array<{ title?: string; indices?: number[] }>;
+    }>(raw);
+
+    const themes = (parsed.themes || []).filter((t) => t.title && Array.isArray(t.indices));
+    if (themes.length >= 2) {
+      const assignedTopicByIndex = new Map<number, string>();
+      const usedTitles = new Set<string>();
+
+      themes.slice(0, effectiveCount).forEach((t, tIdx) => {
+        let cleanTitle = (t.title || `${fallbackBaseTitle} Part ${tIdx + 1}`).trim();
+        if (usedTitles.has(cleanTitle.toLowerCase())) {
+          cleanTitle = `${cleanTitle} (${tIdx + 1})`;
+        }
+        usedTitles.add(cleanTitle.toLowerCase());
+
+        for (const idx of t.indices || []) {
+          if (
+            typeof idx === 'number' &&
+            idx >= 0 &&
+            idx < matches.length &&
+            !assignedTopicByIndex.has(idx)
+          ) {
+            assignedTopicByIndex.set(idx, cleanTitle);
+          }
+        }
+      });
+
+      const themeTitles = Array.from(usedTitles);
+      return matches.map((m, idx) => {
+        const assigned = assignedTopicByIndex.get(idx);
+        if (assigned) return { ...m, queryTopic: assigned };
+        // Assign any unmentioned section index to the least-populated theme
+        const fallbackTitle =
+          themes[idx % Math.min(themes.length, effectiveCount)]?.title?.trim() ||
+          themeTitles[0] ||
+          `${fallbackBaseTitle} Part 1`;
+        return { ...m, queryTopic: fallbackTitle };
+      });
+    }
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    // Fall through to deterministic contiguous split if JSON partitioning failed
+  }
+
+  // Deterministic non-overlapping split fallback
+  const chunkSize = Math.ceil(matches.length / effectiveCount);
+  return matches.map((m, idx) => {
+    const bucketIdx = Math.min(effectiveCount - 1, Math.floor(idx / chunkSize));
+    return {
+      ...m,
+      queryTopic: `${fallbackBaseTitle} — Part ${bucketIdx + 1}`,
+    };
+  });
+}
+
 export async function aiScanDocumentForTopics(
   docText: string,
   userDescription: string,
@@ -199,7 +293,7 @@ export async function aiScanDocumentForTopics(
   const bucketRule =
     maxBuckets <= 1
       ? `- Assign EVERY match the SAME single consolidated "topic" name (a concise 2-4 word theme derived from the user's request). Do NOT split into multiple topics.`
-      : `- Consolidate ALL matches into AT MOST ${maxBuckets} broad, non-overlapping "topic" bucket names. Merge similar or adjacent clauses into the same bucket rather than creating many small topics.`;
+      : `- Group matches into ${maxBuckets} distinct, non-overlapping "topic" themes (each with a unique 2-4 word theme name) so related clauses stay together without creating more than ${maxBuckets} themes.`;
 
   const systemPrompt = `You are an expert document analyst for Mandala, a spatial mindmapping tool.
 Your job is to semantically scan a document chunk and locate ONLY conceptual sections that genuinely match the user's request.
@@ -368,7 +462,6 @@ ${depthInstruction}`;
           y: nodes.length * 64,
           accent,
           fillMode: parentId === null ? 'solid' : 'outline',
-          // Only auto-fold deep Level 3+ nodes so Levels 1, 2, and 3 are immediately visible
           collapsed: autoFold && depth >= 3 && children.length > 0,
         },
         nodes.length,
