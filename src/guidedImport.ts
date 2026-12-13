@@ -1,3 +1,4 @@
+import { callKoshAIModel, type VaultKeyConfig } from './aiVault';
 import { normalizeNode } from './layoutEngine';
 import { getPalette } from './palettes';
 import type { MindmapNode, PaletteKey } from './types';
@@ -6,6 +7,7 @@ export interface ScannedSectionMatch {
   id: string;
   queryTopic: string;
   heading: string;
+  pages: string;
   snippet: string;
   fullText: string;
   confirmed: boolean;
@@ -17,8 +19,22 @@ export interface KoshModelOption {
   provider: string;
 }
 
+interface AITreeNode {
+  title: string;
+  summary: string;
+  pages?: string;
+  children?: AITreeNode[];
+}
+
 const KOSH_MODELS_URL = 'https://project-yantra.github.io/yantra-kosh/global-models.json';
-const KOSH_CACHE_KEY = 'mandala_kosh_models_v1';
+const KOSH_CACHE_KEY = 'mandala_kosh_models_v2';
+
+const DEFAULT_KOSH_MODELS: KoshModelOption[] = [
+  { id: 'google/gemini-2.5-flash', label: 'Gemini 2.5 Flash (Fast & Long Context)', provider: 'google' },
+  { id: 'google/gemini-2.5-pro', label: 'Gemini 2.5 Pro (Deep Synthesis)', provider: 'google' },
+  { id: 'anthropic/claude-sonnet-4', label: 'Claude Sonnet 4 (Structured Analysis)', provider: 'anthropic' },
+  { id: 'openai/gpt-4o', label: 'GPT-4o (General Purpose)', provider: 'openai' },
+];
 
 export async function fetchKoshModels(): Promise<KoshModelOption[]> {
   try {
@@ -29,7 +45,7 @@ export async function fetchKoshModels(): Promise<KoshModelOption[]> {
       };
       const list = (data.models || [])
         .filter((m) => m.id)
-        .slice(0, 20)
+        .slice(0, 24)
         .map((m) => ({
           id: String(m.id),
           label: `${m.name || m.id} (${m.provider || 'Kosh'})`,
@@ -45,160 +61,248 @@ export async function fetchKoshModels(): Promise<KoshModelOption[]> {
       }
     }
   } catch {
-    // offline fallback
+    // ignore fetch error; fall back to cached or default Kosh list
   }
   try {
     const cached = localStorage.getItem(KOSH_CACHE_KEY);
-    if (cached) return JSON.parse(cached) as KoshModelOption[];
+    if (cached) {
+      const parsed = JSON.parse(cached) as KoshModelOption[];
+      if (parsed.length) return parsed;
+    }
   } catch {
     // ignore
   }
-  return [
-    { id: 'offline-deterministic', label: 'Offline Deterministic Parser (No Network)', provider: 'local' },
-  ];
+  return DEFAULT_KOSH_MODELS;
 }
 
-/**
- * Step 1: Scan arbitrary document text for user-specified freeform topics (no presets).
- */
-export function scanDocumentForTopics(docText: string, topicQuery: string): ScannedSectionMatch[] {
-  const topics = topicQuery
-    .split(/[,\n]+/)
-    .map((t) => t.trim())
-    .filter(Boolean);
-
-  const rawBlocks = docText
-    .split(/(?=^#{1,4}\s+)|\n{2,}/m)
-    .map((b) => b.trim())
-    .filter((b) => b.length > 20);
-
-  if (!topics.length) {
-    return rawBlocks.slice(0, 12).map((blk, idx) => {
-      const firstLine = blk.split('\n')[0].replace(/^#+\s*/, '').trim();
-      return {
-        id: `m_${idx}`,
-        queryTopic: 'General',
-        heading: firstLine.slice(0, 64) || `Section ${idx + 1}`,
-        snippet: blk.slice(0, 180).replace(/\s+/g, ' '),
-        fullText: blk,
-        confirmed: true,
-      };
-    });
-  }
-
-  const matches: ScannedSectionMatch[] = [];
-  for (const topic of topics) {
-    const keywords = topic
-      .toLowerCase()
-      .split(/[\s&/+-]+/)
-      .filter((w) => w.length >= 2);
-    rawBlocks.forEach((blk, idx) => {
-      const lower = blk.toLowerCase();
-      const hits = keywords.filter((kw) => lower.includes(kw)).length;
-      if (hits > 0) {
-        const firstLine = blk.split('\n')[0].replace(/^#+\s*/, '').trim();
-        matches.push({
-          id: `m_${topic}_${idx}`,
-          queryTopic: topic,
-          heading: firstLine.slice(0, 64) || `${topic} — Excerpt ${idx + 1}`,
-          snippet: blk.slice(0, 180).replace(/\s+/g, ' '),
-          fullText: blk,
-          confirmed: true,
-        });
-      }
-    });
-  }
-  return matches.slice(0, 40);
-}
-
-function makeShortTitle(raw: string, maxWords = 6): string {
+function extractJsonObject<T>(raw: string): T {
   const cleaned = raw
-    .replace(/^#+\s*/, '')
-    .replace(/^[-*•\d.)]+\s*/, '')
-    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/```$/i, '')
     .trim();
-  const words = cleaned.split(' ');
-  if (words.length <= maxWords) return cleaned || 'Topic';
-  return `${words.slice(0, maxWords).join(' ')}…`;
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1)) as T;
+    }
+    throw new Error('The AI model returned an invalid JSON structure. Please try again.');
+  }
 }
 
 /**
- * Step 3: Build a smart MindmapNode[] tree (short canvas titles + fuller descriptive text in node.notes).
+ * Normalizes common PDF/document page markers into consistent [Page N] tags
+ * so the AI model can cite accurate page numbers without using "Page N" as a node title.
  */
-export function buildSmartTreeFromMatches(
-  rootTitle: string,
-  matches: ScannedSectionMatch[],
+function normalizePageMarkers(rawText: string): string {
+  return rawText
+    .replace(/^#{1,4}\s*Page\s+(\d+)\b.*$/gim, '\n[Page $1]\n')
+    .replace(/^---+\s*Page\s+(\d+)\s*---+$/gim, '\n[Page $1]\n')
+    .replace(/\f/g, '\n[Page Break]\n');
+}
+
+function chunkDocument(text: string, maxChunkChars = 28000, maxChunks = 6): string[] {
+  const normalized = normalizePageMarkers(text);
+  if (normalized.length <= maxChunkChars) return [normalized];
+  const chunks: string[] = [];
+  let cursor = 0;
+  while (cursor < normalized.length && chunks.length < maxChunks) {
+    let end = Math.min(cursor + maxChunkChars, normalized.length);
+    if (end < normalized.length) {
+      const breakAt = normalized.lastIndexOf('\n\n', end);
+      if (breakAt > cursor + maxChunkChars * 0.6) end = breakAt;
+    }
+    chunks.push(normalized.slice(cursor, end));
+    cursor = end;
+  }
+  return chunks;
+}
+
+/**
+ * Pass 1 (Online AI Only): Semantically scan the document for user-described sections.
+ */
+export async function aiScanDocumentForTopics(
+  docText: string,
+  userDescription: string,
+  modelId: string,
+  vault: VaultKeyConfig,
+  onProgress?: (msg: string) => void
+): Promise<ScannedSectionMatch[]> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('Internet connection required for the AI model to analyze documents.');
+  }
+
+  const chunks = chunkDocument(docText);
+  const query =
+    userDescription.trim() ||
+    'Key conceptual sections, structure, requirements, and main takeaways of this document';
+
+  const systemPrompt = `You are an expert document analyst for Mandala, a spatial mindmapping tool.
+Your job is to semantically scan a document chunk and locate conceptual sections matching the user's request.
+CRITICAL RULES:
+- Return ONLY valid JSON matching: { "sections": [{ "topic": string, "heading": string, "pages": string, "preview": string, "excerpt": string }] }
+- "topic": Group each match under one of the user's requested themes/sections (e.g. "Commercials", "T&C", "Datacenter & Technical"). If the user gave one broad request, use clear top-level theme names.
+- "heading": A concise 2-6 word conceptual section title. NEVER use a page number (e.g. "Page 12") as a heading.
+- "pages": Explicit page reference(s) from [Page N] markers (e.g. "pp. 12-14" or "p. 7", or "Not numbered" if none exist).
+- "preview": A crisp 1-2 sentence summary of what this section covers.
+- "excerpt": The key relevant facts, numbers, clauses, and requirements extracted from the text (up to ~1200 chars), preserving page references.
+- Omit irrelevant boilerplate or table-of-contents lines.`;
+
+  const allMatches: ScannedSectionMatch[] = [];
+
+  for (let i = 0; i < chunks.length; i++) {
+    onProgress?.(`AI scanning chunk ${i + 1} of ${chunks.length}…`);
+    const userPrompt = `USER REQUEST (what to find):
+${query}
+
+DOCUMENT CHUNK ${i + 1}/${chunks.length}:
+${chunks[i]}`;
+    const raw = await callKoshAIModel(vault, modelId, systemPrompt, userPrompt);
+    const parsed = extractJsonObject<{
+      sections?: Array<{
+        topic?: string;
+        heading?: string;
+        pages?: string;
+        preview?: string;
+        excerpt?: string;
+      }>;
+    }>(raw);
+
+    for (const sec of parsed.sections || []) {
+      if (!sec.heading && !sec.preview) continue;
+      allMatches.push({
+        id: `ai_m_${i}_${allMatches.length}_${Date.now()}`,
+        queryTopic: (sec.topic || 'Overview').trim(),
+        heading: (sec.heading || 'Key Section').trim(),
+        pages: (sec.pages || 'Unnumbered').trim(),
+        snippet: (sec.preview || sec.excerpt || '').trim().slice(0, 220),
+        fullText: `${sec.preview || ''}
+${sec.excerpt || ''}
+[Pages: ${sec.pages || 'Unnumbered'}]`.trim(),
+        confirmed: true,
+      });
+    }
+  }
+
+  return allMatches;
+}
+
+/**
+ * Pass 2 (Online AI Only): Build a smart conceptual MindmapNode[] tree from confirmed sections.
+ * Canvas node text = short 2-6 word conceptual title.
+ * On-demand node description (notes) = context-based summary + explicit page number references.
+ */
+export async function aiBuildSmartTree(
+  topicTitle: string,
+  confirmedMatches: ScannedSectionMatch[],
+  modelId: string,
+  vault: VaultKeyConfig,
   palette: PaletteKey,
   autoFold = true
-): MindmapNode[] {
+): Promise<MindmapNode[]> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('Internet connection required for the AI model to analyze documents.');
+  }
+
+  const combinedSource = confirmedMatches
+    .map(
+      (m, idx) =>
+        `### Match ${idx + 1}: ${m.heading} (Pages: ${m.pages})
+${m.fullText}`
+    )
+    .join('
+
+')
+    .slice(0, 32000);
+
+  const systemPrompt = `You are a spatial knowledge architect for Mandala.
+Synthesize the confirmed document excerpts into a clean, hierarchical mindmap JSON tree.
+CRITICAL RULES:
+- Return ONLY valid JSON matching:
+  {
+    "root": {
+      "title": "Short 2-5 word topic title",
+      "summary": "2-3 sentence executive synthesis of this topic",
+      "pages": "e.g. pp. 4, 12-15",
+      "children": [
+        {
+          "title": "Crisp 2-6 word conceptual heading",
+          "summary": "Clear, factual context summary with key specs/figures/terms",
+          "pages": "e.g. p. 12",
+          "children": [ ... optional level-2 and level-3 sub-nodes ... ]
+        }
+      ]
+    }
+  }
+- Every "title" MUST be a short conceptual label (2-6 words). NEVER put raw sentences or page numbers ("Page 14") as a node title.
+- Every "summary" MUST summarize the context clearly and concisely.
+- Every "pages" field MUST list the exact page numbers from the source excerpts for detailed reference.
+- Create 3 to 7 well-structured primary branches with 2 to 5 focused sub-nodes each where supported by the text.`;
+
+  const userPrompt = `TOPIC / TAB TITLE: ${topicTitle}
+
+CONFIRMED DOCUMENT EXCERPTS:
+${combinedSource}`;
+  const raw = await callKoshAIModel(vault, modelId, systemPrompt, userPrompt);
+  const parsed = extractJsonObject<{ root?: AITreeNode }>(raw);
+  const rootSpec = parsed.root;
+  if (!rootSpec || !rootSpec.title) {
+    throw new Error(`AI model did not return a valid mindmap tree for "${topicTitle}".`);
+  }
+
   const pal = getPalette(palette);
   const nodes: MindmapNode[] = [];
-  const rootId = 'root';
-  nodes.push(
-    normalizeNode(
-      {
-        id: rootId,
-        parentId: null,
-        text: makeShortTitle(rootTitle, 6),
-        notes: `Extracted ${matches.length} confirmed section(s) for "${rootTitle}".`,
-        x: 0,
-        y: 0,
-        accent: pal.swatches[0],
-        fillMode: 'solid',
-        collapsed: false,
-      },
-      0,
-      palette
-    )
-  );
+  const formatNotes = (summary?: string, pages?: string): string => {
+    const cleanSummary = (summary || '').trim();
+    const cleanPages = (pages || '').trim();
+    if (cleanSummary && cleanPages) return `${cleanSummary}
 
-  matches.forEach((m, idx) => {
-    const branchId = `b_${idx}_${Date.now()}`;
-    const accent = pal.swatches[(idx + 1) % pal.swatches.length];
-    const lines = m.fullText
-      .split('\n')
-      .map((l) => l.trim())
-      .filter((l) => l.length > 8);
+References: ${cleanPages}`;
+    if (cleanSummary) return cleanSummary;
+    if (cleanPages) return `References: ${cleanPages}`;
+    return '';
+  };
+
+  const addTreeNode = (
+    spec: AITreeNode,
+    parentId: string | null,
+    depth: number,
+    branchIdx: number
+  ) => {
+    const id = parentId === null ? 'root' : `ai_n_${depth}_${nodes.length}_${Date.now()}`;
+    const accent =
+      parentId === null
+        ? pal.swatches[0]
+        : pal.swatches[(branchIdx + 1) % pal.swatches.length];
+    const children = Array.isArray(spec.children) ? spec.children : [];
 
     nodes.push(
       normalizeNode(
         {
-          id: branchId,
-          parentId: rootId,
-          text: makeShortTitle(m.heading, 6),
-          notes: m.fullText,
-          x: 260,
-          y: (idx - matches.length / 2) * 90,
+          id,
+          parentId,
+          text: (spec.title || 'Topic').trim(),
+          notes: formatNotes(spec.summary, spec.pages),
+          x: depth * 260,
+          y: nodes.length * 64,
           accent,
-          fillMode: 'outline',
-          collapsed: autoFold && lines.length > 4,
+          fillMode: parentId === null ? 'solid' : 'outline',
+          collapsed: autoFold && depth >= 2 && children.length > 0,
         },
         nodes.length,
         palette
       )
     );
 
-    const subLines = lines.slice(1, 7);
-    subLines.forEach((sl, sIdx) => {
-      nodes.push(
-        normalizeNode(
-          {
-            id: `${branchId}_s_${sIdx}`,
-            parentId: branchId,
-            text: makeShortTitle(sl, 5),
-            notes: sl,
-            x: 500,
-            y: (idx - matches.length / 2) * 90 + sIdx * 52,
-            accent,
-            fillMode: 'outline',
-            collapsed: false,
-          },
-          nodes.length,
-          palette
-        )
-      );
+    children.forEach((child, cIdx) => {
+      addTreeNode(child, id, depth + 1, depth === 0 ? cIdx : branchIdx);
     });
-  });
+  };
 
+  addTreeNode(rootSpec, null, 0, 0);
   return nodes;
 }

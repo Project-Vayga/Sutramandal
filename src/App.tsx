@@ -21,7 +21,7 @@ import {
   type CloudFolderItem,
   type CloudProviderId,
 } from './cloudVault';
-import { parseDocumentOffline, readDocumentFileToMarkdown } from './docImport';
+import { readDocumentFileToMarkdown } from './docImport';
 import {
   downloadFile,
   exportHighResPNG,
@@ -54,12 +54,47 @@ import type {
 import { ensureRemoteOAuthConfig, MandalaSealIcon, yantraAuth } from './yantraClient';
 import { exportPrintWithSeparateAppendix } from './printAppendix';
 import {
-  buildSmartTreeFromMatches,
+  clearLocalEncryptedVault,
+  inferProviderFromKey,
+  loadKeyFromCloudYantraVault,
+  loadLocalEncryptedVault,
+  saveLocalEncryptedVault,
+  type AIProviderId,
+  type VaultKeyConfig,
+} from './aiVault';
+import {
+  aiBuildSmartTree,
+  aiScanDocumentForTopics,
   fetchKoshModels,
-  scanDocumentForTopics,
   type KoshModelOption,
   type ScannedSectionMatch,
 } from './guidedImport';
+
+function serializeMMWithHidden(state: MindmapState, hiddenIds: string[]): string {
+  const xml = serializeMindmapToMM(state);
+  if (!hiddenIds.length) return xml;
+  const cleanIds = Array.from(new Set(hiddenIds.filter(Boolean))).join(',');
+  if (!cleanIds) return xml;
+  const marker = `  <sm_hidden ids="${cleanIds}" />
+</map>`;
+  if (xml.includes('</map>')) {
+    return xml.replace(/<\/map>\s*$/, marker);
+  }
+  return xml;
+}
+
+function extractHiddenIdsFromMM(xml: string): string[] {
+  const found = new Set<string>();
+  const tagMatch = xml.match(/<sm_hidden\s+ids="([^"]*)"\s*\/?>/i);
+  if (tagMatch && tagMatch[1]) {
+    tagMatch[1]
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .forEach((id) => found.add(id));
+  }
+  return Array.from(found);
+}
 
 interface WorkbookTab {
   id: string;
@@ -181,9 +216,26 @@ export default function App() {
   const [closeModalOpen, setCloseModalOpen] = useState(false);
   const [recentMaps, setRecentMaps] = useState<RecentMapEntry[]>([]);
 
-  // Hidden Canvas Artifacts (Stickies & Sketches closed from view without deleting)
-  const [hiddenArtifactIds, setHiddenArtifactIds] = useState<string[]>([]);
+  // Hidden Canvas Artifacts (Stickies & Sketches closed from view without deleting — persisted in .mm)
+  const [hiddenArtifactIds, setHiddenArtifactIds] = useState<string[]>(() => {
+    try {
+      const savedMM = localStorage.getItem(STORAGE_KEY_MM);
+      if (savedMM) return extractHiddenIdsFromMM(savedMM);
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const hiddenArtifactIdsRef = useRef<string[]>(hiddenArtifactIds);
   const [hiddenTrayOpen, setHiddenTrayOpen] = useState(false);
+
+  const updateHiddenArtifacts = useCallback((updater: string[] | ((prev: string[]) => string[])) => {
+    setHiddenArtifactIds((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      hiddenArtifactIdsRef.current = next;
+      return next;
+    });
+  }, []);
 
   // On-demand wrappable descriptive text box (closed by default)
   const [detailPopoverNodeId, setDetailPopoverNodeId] = useState<string | null>(null);
@@ -218,7 +270,17 @@ export default function App() {
   const [docMatches, setDocMatches] = useState<ScannedSectionMatch[]>([]);
   const [docStep, setDocStep] = useState<'input' | 'confirm'>('input');
   const [koshModels, setKoshModels] = useState<KoshModelOption[]>([]);
-  const [selectedKoshModel, setSelectedKoshModel] = useState<string>('offline-deterministic');
+  const [selectedKoshModel, setSelectedKoshModel] = useState<string>('google/gemini-2.5-flash');
+  const [docBusy, setDocBusy] = useState<string | null>(null);
+  const [docAiError, setDocAiError] = useState<string | null>(null);
+
+  // Yantra Vault API Key State (Encrypted locally or pulled from Cloud .yantra-vault)
+  const [vaultConfig, setVaultConfig] = useState<VaultKeyConfig | null>(null);
+  const [vaultSetupOpen, setVaultSetupOpen] = useState<boolean>(false);
+  const [vaultKeyInput, setVaultKeyInput] = useState<string>('');
+  const [vaultProviderInput, setVaultProviderInput] = useState<AIProviderId>('openrouter');
+  const [vaultPassphrase, setVaultPassphrase] = useState<string>('');
+  const [vaultBusy, setVaultBusy] = useState<boolean>(false);
 
   // Unified Cloud Vault Modal (Google Drive + OneDrive via YantraAuth)
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
@@ -342,7 +404,7 @@ export default function App() {
         }
       }
       try {
-        const mm = serializeMindmapToMM(s);
+        const mm = serializeMMWithHidden(s, hiddenArtifactIdsRef.current);
         localStorage.setItem(STORAGE_KEY_MM, mm);
         localStorage.setItem(
           STORAGE_KEY_META,
@@ -380,7 +442,7 @@ export default function App() {
     if (!s.nodes.length) return;
     try {
       const recents = JSON.parse(localStorage.getItem(STORAGE_KEY_RECENTS) || '[]') as RecentMapEntry[];
-      const mm = serializeMindmapToMM(s);
+      const mm = serializeMMWithHidden(s, hiddenArtifactIdsRef.current);
       const filtered = recents.filter((r) => r.id !== s.mapId && r.title !== s.mapTitle);
       filtered.unshift({
         id: s.mapId,
@@ -479,6 +541,9 @@ export default function App() {
       setKoshModels(models);
       if (models.length) setSelectedKoshModel(models[0].id);
     });
+    void loadLocalEncryptedVault().then((cfg) => {
+      if (cfg) setVaultConfig(cfg);
+    });
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
     window.addEventListener('online', onOnline);
@@ -526,8 +591,10 @@ export default function App() {
           return { item: n, type: 'node' };
         }
       }
+      const hiddenSet = new Set(hiddenArtifactIdsRef.current);
       for (let i = s.sketches.length - 1; i >= 0; i--) {
         const sk = s.sketches[i];
+        if (hiddenSet.has(sk.id)) continue;
         const b = sk._bounds || (() => {
           const { w, h } = measureSketchCard(sk);
           return { x: sk.x - w / 2, y: sk.y - h / 2, w, h };
@@ -538,6 +605,7 @@ export default function App() {
       }
       for (let i = s.stickies.length - 1; i >= 0; i--) {
         const st = s.stickies[i];
+        if (hiddenSet.has(st.id)) continue;
         const b = st._bounds || (() => {
           const { w, h } = measureSticky(ctx, st);
           return { x: st.x - w / 2, y: st.y - h / 2, w, h };
@@ -893,7 +961,7 @@ export default function App() {
     persistState();
     archiveToRecents();
     const s = stateRef.current;
-    const xml = serializeMindmapToMM(s);
+    const xml = serializeMMWithHidden(s, hiddenArtifactIdsRef.current);
     const filename = `${getRootSlug(s)}.mm`;
     downloadFile(xml, filename, 'application/xml');
     setSyncStatus(`SAVED LOCAL: ${filename}`);
@@ -919,10 +987,22 @@ export default function App() {
     s.panX = window.innerWidth / 2;
     s.panY = window.innerHeight / 2;
     s.scale = 1;
+    updateHiddenArtifacts([]);
+    setHiddenTrayOpen(false);
+    setDetailPopoverNodeId(null);
+    const freshMM = serializeMMWithHidden(s, []);
+    const freshTabs: WorkbookTab[] = [{ id: s.mapId, title: s.mapTitle, mm: freshMM }];
+    setWorkbookTabs(freshTabs);
+    setActiveTabId(s.mapId);
+    try {
+      localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(freshTabs));
+    } catch {
+      // ignore
+    }
     setCloseModalOpen(false);
     persistState('NEW WORKSPACE');
     scheduleRender();
-  }, [archiveToRecents, persistState, scheduleRender]);
+  }, [archiveToRecents, persistState, scheduleRender, updateHiddenArtifacts]);
 
   const openCloseSwitchModal = useCallback(() => {
     setOpenDropdown(null);
@@ -973,6 +1053,10 @@ export default function App() {
           applyAutoLayout(ctx, s.nodes, s.palette, 'radial');
         }
       }
+      const restoredHidden = fileName.endsWith('.json') ? [] : extractHiddenIdsFromMM(text);
+      updateHiddenArtifacts(restoredHidden);
+      setHiddenTrayOpen(false);
+      setDetailPopoverNodeId(null);
       const root = s.nodes.find((n) => !n.parentId) || s.nodes[0];
       s.selectedId = root ? root.id : 'root';
       s.selectedType = 'node';
@@ -1032,7 +1116,7 @@ export default function App() {
       setCloudLoading(true);
       setCloudError(null);
       try {
-        const xml = serializeMindmapToMM(s);
+        const xml = serializeMMWithHidden(s, hiddenArtifactIdsRef.current);
         const saved = await saveCloudMindmap(
           cloudProvider,
           folderId,
@@ -1089,15 +1173,23 @@ export default function App() {
     }
   }, [cloudFolderStack, cloudProvider, refreshCloudFolder]);
 
-  // Workbook Tab Switching
+  // Workbook Tab Switching & Per-Tab Closing
   const switchWorkbookTab = useCallback(
     (tab: WorkbookTab) => {
       const s = stateRef.current;
-      // Save current tab before switching
-      const currentMM = serializeMindmapToMM(s);
-      setWorkbookTabs((prev) =>
-        prev.map((t) => (t.id === s.mapId ? { ...t, title: s.mapTitle || t.title, mm: currentMM } : t))
-      );
+      // Save current tab (including its hidden stickies/sketches) before switching
+      const currentMM = serializeMMWithHidden(s, hiddenArtifactIdsRef.current);
+      setWorkbookTabs((prev) => {
+        const next = prev.map((t) =>
+          t.id === s.mapId ? { ...t, title: s.mapTitle || t.title, mm: currentMM } : t
+        );
+        try {
+          localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
       const parsed = parseMMString(tab.mm, s.palette);
       if (parsed) {
         s.mapId = tab.id;
@@ -1113,12 +1205,57 @@ export default function App() {
         s.contextBarHidden = true;
         s.cloudFileId = tab.cloudFileId || null;
         s.cloudFileName = tab.cloudFileName || null;
+        updateHiddenArtifacts(extractHiddenIdsFromMM(tab.mm));
+        setHiddenTrayOpen(false);
         setActiveTabId(tab.id);
         setDetailPopoverNodeId(null);
         fitMapToViewport();
       }
     },
-    [fitMapToViewport]
+    [fitMapToViewport, updateHiddenArtifacts]
+  );
+
+  const closeWorkbookTab = useCallback(
+    (tabId: string) => {
+      if (workbookTabs.length <= 1) {
+        startBlankMap();
+        return;
+      }
+      const idx = workbookTabs.findIndex((t) => t.id === tabId);
+      const remaining = workbookTabs.filter((t) => t.id !== tabId);
+      setWorkbookTabs(remaining);
+      try {
+        localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(remaining));
+      } catch {
+        // ignore
+      }
+      if (activeTabId === tabId && remaining.length > 0) {
+        const fallback = remaining[Math.max(0, idx - 1)] || remaining[0];
+        const s = stateRef.current;
+        const parsed = parseMMString(fallback.mm, s.palette);
+        if (parsed) {
+          s.mapId = fallback.id;
+          s.nodes = parsed.nodes;
+          s.stickies = parsed.stickies;
+          s.sketches = parsed.sketches;
+          s.mapTitle = parsed.mapTitle || fallback.title;
+          s.mapSubtitle = parsed.mapSubtitle;
+          if (parsed.layoutMode) s.layoutMode = parsed.layoutMode;
+          const root = s.nodes.find((n) => !n.parentId) || s.nodes[0];
+          s.selectedId = root ? root.id : 'root';
+          s.selectedType = 'node';
+          s.contextBarHidden = true;
+          s.cloudFileId = fallback.cloudFileId || null;
+          s.cloudFileName = fallback.cloudFileName || null;
+          updateHiddenArtifacts(extractHiddenIdsFromMM(fallback.mm));
+          setHiddenTrayOpen(false);
+          setActiveTabId(fallback.id);
+          setDetailPopoverNodeId(null);
+          fitMapToViewport();
+        }
+      }
+    },
+    [activeTabId, fitMapToViewport, startBlankMap, updateHiddenArtifacts, workbookTabs]
   );
 
   const addNewWorkbookTab = useCallback(() => {
@@ -1135,7 +1272,7 @@ export default function App() {
       cloudFileId: null,
       cloudFileName: null,
     };
-    const mm = serializeMindmapToMM(blankState);
+    const mm = serializeMMWithHidden(blankState, []);
     const newTab: WorkbookTab = { id: newId, title: blankState.mapTitle, mm };
     setWorkbookTabs((prev) => {
       const next = [...prev, newTab];
@@ -1149,96 +1286,227 @@ export default function App() {
     switchWorkbookTab(newTab);
   }, [switchWorkbookTab, workbookTabs.length]);
 
-  const handleScanDocument = useCallback(() => {
-    if (!docSourceText.trim()) return;
-    const found = scanDocumentForTopics(docSourceText, docTopicQuery);
-    setDocMatches(found);
-    setDocStep('confirm');
-  }, [docSourceText, docTopicQuery]);
+  const handleSaveVaultKey = useCallback(async () => {
+    const key = vaultKeyInput.trim();
+    if (!key) {
+      setDocAiError('Please paste an API key (OpenRouter, Gemini, Claude, or OpenAI).');
+      return;
+    }
+    setVaultBusy(true);
+    setDocAiError(null);
+    try {
+      const cfg: VaultKeyConfig = {
+        provider: vaultProviderInput || inferProviderFromKey(key),
+        apiKey: key,
+      };
+      await saveLocalEncryptedVault(cfg);
+      setVaultConfig(cfg);
+      setVaultKeyInput('');
+      setVaultSetupOpen(false);
+    } catch (err) {
+      setDocAiError(err instanceof Error ? err.message : 'Could not save encrypted key.');
+    } finally {
+      setVaultBusy(false);
+    }
+  }, [vaultKeyInput, vaultProviderInput]);
 
-  // Document Import Execution (Step 3: Build confirmed sections into Workbook Tabs or Current Map)
-  const handleRunDocImport = useCallback(() => {
-    const s = stateRef.current;
+  const handleUnlockCloudVault = useCallback(async () => {
+    setVaultBusy(true);
+    setDocAiError(null);
+    try {
+      const cfg = await loadKeyFromCloudYantraVault(vaultPassphrase);
+      if (cfg) {
+        await saveLocalEncryptedVault(cfg);
+        setVaultConfig(cfg);
+        setVaultPassphrase('');
+        setVaultSetupOpen(false);
+      }
+    } catch (err) {
+      setDocAiError(err instanceof Error ? err.message : 'Could not unlock Cloud Yantra Vault.');
+    } finally {
+      setVaultBusy(false);
+    }
+  }, [vaultPassphrase]);
+
+  // Pass 1: Online-Only AI Semantic Scan via Vault + Kosh
+  const handleScanDocument = useCallback(async () => {
+    setDocAiError(null);
+    if (!isOnline) {
+      setDocAiError('Internet connection required for the AI model to analyze documents.');
+      return;
+    }
+    if (!docSourceText.trim()) {
+      setDocAiError('Upload a document or paste text first.');
+      return;
+    }
+    if (!vaultConfig) {
+      setVaultSetupOpen(true);
+      setDocAiError('Connect your Yantra Vault or enter an API key to run the AI model.');
+      return;
+    }
+    setDocBusy('Starting AI semantic scan…');
+    try {
+      const found = await aiScanDocumentForTopics(
+        docSourceText,
+        docTopicQuery,
+        selectedKoshModel,
+        vaultConfig,
+        (msg) => setDocBusy(msg)
+      );
+      setDocMatches(found);
+      setDocStep('confirm');
+      if (!found.length) {
+        setDocAiError('The AI model did not find sections matching that description. Try broadening your request.');
+      }
+    } catch (err) {
+      setDocAiError(err instanceof Error ? err.message : 'AI scan failed.');
+    } finally {
+      setDocBusy(null);
+    }
+  }, [docSourceText, docTopicQuery, isOnline, selectedKoshModel, vaultConfig]);
+
+  // Pass 2: Online-Only AI Content Tree -> Smart Mindmap (with Summarized Descriptions & Page References)
+  const handleRunDocImport = useCallback(async () => {
+    setDocAiError(null);
+    if (!isOnline) {
+      setDocAiError('Internet connection required for the AI model to analyze documents.');
+      return;
+    }
+    if (!vaultConfig) {
+      setVaultSetupOpen(true);
+      setDocAiError('Connect your Yantra Vault or enter an API key to build the AI mindmap.');
+      return;
+    }
     const confirmed = docMatches.filter((m) => m.confirmed);
-    if (docStep === 'confirm' && confirmed.length > 0 && docTargetMode === 'tabs') {
-      const grouped = new Map<string, ScannedSectionMatch[]>();
-      for (const m of confirmed) {
-        const list = grouped.get(m.queryTopic) || [];
-        list.push(m);
-        grouped.set(m.queryTopic, list);
-      }
-      const ctx = canvasRef.current?.getContext('2d');
-      const createdTabs: WorkbookTab[] = [];
-      for (const [topic, items] of grouped.entries()) {
-        const nodes = buildSmartTreeFromMatches(topic, items, s.palette, docAutoFold);
-        if (ctx) applyAutoLayout(ctx, nodes, s.palette, 'radial');
-        const tabId = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        const tabState: MindmapState = {
-          ...s,
-          mapId: tabId,
-          mapTitle: topic,
-          mapSubtitle: `Extracted (${nodes.length} nodes)`,
-          layoutMode: 'radial',
-          nodes,
-          stickies: [],
-          sketches: [],
-          cloudFileId: null,
-          cloudFileName: null,
-        };
-        createdTabs.push({ id: tabId, title: topic, mm: serializeMindmapToMM(tabState) });
-      }
-      if (createdTabs.length > 0) {
-        setWorkbookTabs((prev) => {
-          const next = [...prev, ...createdTabs];
-          try {
-            localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(next));
-          } catch {
-            // ignore
-          }
-          return next;
-        });
-        setDocModalOpen(false);
-        setDocStep('input');
-        switchWorkbookTab(createdTabs[0]);
-        setSyncStatus(`BUILT ${createdTabs.length} WORKBOOK TAB(S)`);
-        return;
-      }
+    if (!confirmed.length) {
+      setDocAiError('Select at least one confirmed section to build.');
+      return;
     }
-    // Fallback / Replace / Attach single-map import
-    if (!docSourceText.trim()) return;
-    const generated = parseDocumentOffline(docSourceText, s.palette, docAutoFold);
-    if (!generated.length) return;
-    pushHistory();
-    if (docTargetMode === 'attach' && s.selectedType === 'node' && s.selectedId) {
-      const parent = s.nodes.find((n) => n.id === s.selectedId) || s.nodes[0];
-      parent.collapsed = false;
-      const prefix = `att_${Date.now()}_`;
-      for (const gn of generated) {
-        gn.id = prefix + gn.id;
-        gn.parentId = gn.parentId ? prefix + gn.parentId : parent.id;
-        if (gn.parentId === parent.id) gn.fillMode = 'outline';
-      }
-      s.nodes.push(...generated);
-    } else {
-      archiveToRecents();
-      s.mapId = `map_${Date.now()}`;
-      s.nodes = generated;
-      s.stickies = [];
-      s.sketches = [];
-      s.mapTitle = generated[0].text;
-      s.mapSubtitle = `Imported (${generated.length} nodes)`;
-      s.selectedId = generated[0].id;
-      s.selectedType = 'node';
-      s.cloudFileId = null;
-      s.cloudFileName = null;
-    }
-    s.layoutMode = 'radial';
+
+    const s = stateRef.current;
     const ctx = canvasRef.current?.getContext('2d');
-    if (ctx) applyAutoLayout(ctx, s.nodes, s.palette, 'radial');
-    setDocModalOpen(false);
-    persistState(`IMPORTED (${generated.length} NODES)`);
-    fitMapToViewport();
-  }, [archiveToRecents, docAutoFold, docSourceText, docTargetMode, fitMapToViewport, persistState, pushHistory]);
+    setDocBusy('AI synthesizing conceptual content tree…');
+
+    try {
+      if (docTargetMode === 'tabs') {
+        const grouped = new Map<string, ScannedSectionMatch[]>();
+        for (const m of confirmed) {
+          const list = grouped.get(m.queryTopic) || [];
+          list.push(m);
+          grouped.set(m.queryTopic, list);
+        }
+        const createdTabs: WorkbookTab[] = [];
+        let tabIdx = 0;
+        for (const [topic, items] of grouped.entries()) {
+          tabIdx += 1;
+          setDocBusy(`AI building map ${tabIdx} of ${grouped.size}: "${topic}"…`);
+          const nodes = await aiBuildSmartTree(
+            topic,
+            items,
+            selectedKoshModel,
+            vaultConfig,
+            s.palette,
+            docAutoFold
+          );
+          if (ctx) applyAutoLayout(ctx, nodes, s.palette, 'radial');
+          const tabId = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          const tabState: MindmapState = {
+            ...s,
+            mapId: tabId,
+            mapTitle: topic,
+            mapSubtitle: `AI Extracted (${nodes.length} nodes)`,
+            layoutMode: 'radial',
+            nodes,
+            stickies: [],
+            sketches: [],
+            cloudFileId: null,
+            cloudFileName: null,
+          };
+          createdTabs.push({ id: tabId, title: topic, mm: serializeMMWithHidden(tabState, []) });
+        }
+
+        if (createdTabs.length > 0) {
+          setWorkbookTabs((prev) => {
+            const next = [...prev, ...createdTabs];
+            try {
+              localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+            return next;
+          });
+          setDocModalOpen(false);
+          setDocStep('input');
+          switchWorkbookTab(createdTabs[0]);
+          setSyncStatus(`AI BUILT ${createdTabs.length} WORKBOOK TAB(S)`);
+          return;
+        }
+      }
+
+      // Single-map mode (Replace Map or Attach to Selected Node)
+      const rootTopic =
+        docTopicQuery.trim().split(/[,\n]+/)[0]?.trim() ||
+        confirmed[0].queryTopic ||
+        'Document Summary';
+      const generated = await aiBuildSmartTree(
+        rootTopic,
+        confirmed,
+        selectedKoshModel,
+        vaultConfig,
+        s.palette,
+        docAutoFold
+      );
+      pushHistory();
+      if (docTargetMode === 'attach' && s.selectedType === 'node' && s.selectedId) {
+        const parent = s.nodes.find((n) => n.id === s.selectedId) || s.nodes[0];
+        parent.collapsed = false;
+        const prefix = `att_${Date.now()}_`;
+        for (const gn of generated) {
+          gn.id = prefix + gn.id;
+          gn.parentId = gn.parentId ? prefix + gn.parentId : parent.id;
+          if (gn.parentId === parent.id) gn.fillMode = 'outline';
+        }
+        s.nodes.push(...generated);
+      } else {
+        archiveToRecents();
+        s.mapId = `map_${Date.now()}`;
+        s.nodes = generated;
+        s.stickies = [];
+        s.sketches = [];
+        s.mapTitle = generated[0].text;
+        s.mapSubtitle = `AI Extracted (${generated.length} nodes)`;
+        s.selectedId = generated[0].id;
+        s.selectedType = 'node';
+        s.cloudFileId = null;
+        s.cloudFileName = null;
+        updateHiddenArtifacts([]);
+      }
+      s.layoutMode = 'radial';
+      if (ctx) applyAutoLayout(ctx, s.nodes, s.palette, 'radial');
+      setDocModalOpen(false);
+      setDocStep('input');
+      persistState(`AI BUILT (${generated.length} NODES)`);
+      fitMapToViewport();
+    } catch (err) {
+      setDocAiError(err instanceof Error ? err.message : 'AI map generation failed.');
+    } finally {
+      setDocBusy(null);
+    }
+  }, [
+    archiveToRecents,
+    docAutoFold,
+    docMatches,
+    docTargetMode,
+    docTopicQuery,
+    fitMapToViewport,
+    isOnline,
+    persistState,
+    pushHistory,
+    selectedKoshModel,
+    switchWorkbookTab,
+    updateHiddenArtifacts,
+    vaultConfig,
+  ]);
 
   // Pointer & Gesture Event Handlers (Strict Node vs Pan vs Multitouch + Long-Press)
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1887,9 +2155,9 @@ export default function App() {
             <button
               className="ctx-btn"
               onClick={() => {
-                setHiddenArtifactIds((prev) => (prev.includes(selected.id) ? prev : [...prev, selected.id]));
+                updateHiddenArtifacts((prev) => (prev.includes(selected.id) ? prev : [...prev, selected.id]));
                 s.contextBarHidden = true;
-                bumpUi();
+                persistState('ARTIFACT HIDDEN');
                 scheduleRender();
               }}
             >
@@ -2078,20 +2346,121 @@ export default function App() {
         </div>
       )}
 
-      {/* Document-to-Mindmap Modal */}
+      {/* Document-to-Mindmap Modal (Online-Only AI via Yantra Vault + Kosh) */}
       {docModalOpen && (
-        <div className="modal-backdrop" onClick={() => setDocModalOpen(false)}>
+        <div className="modal-backdrop" onClick={() => !docBusy && setDocModalOpen(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <span className="modal-title">Convert Document to Mindmap</span>
-              <button className="btn" onClick={() => setDocModalOpen(false)}>✕</button>
+              <span className="modal-title">AI Document Import (Vault + Kosh)</span>
+              <button className="btn" disabled={Boolean(docBusy)} onClick={() => setDocModalOpen(false)}>✕</button>
             </div>
+
+            {!isOnline && (
+              <div className="folder-bar" style={{ borderColor: 'var(--brand-coral)', color: 'var(--brand-coral)' }}>
+                <strong style={{ fontSize: 13 }}>
+                  Internet connection required for the AI model to analyze documents.
+                </strong>
+              </div>
+            )}
+
+            {/* Yantra Vault Key Connection Strip */}
+            <div className="folder-bar" style={{ flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <span className="file-meta">AI Credentials (Yantra Vault)</span>
+                <strong style={{ fontSize: 12 }}>
+                  {vaultConfig
+                    ? `🔓 Connected: ${vaultConfig.provider.toUpperCase()} Key`
+                    : '🔒 Vault Locked — Connect API Key to Run AI'}
+                </strong>
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button className="btn" onClick={() => setVaultSetupOpen((v) => !v)}>
+                  {vaultConfig ? 'Change Key' : 'Unlock Vault / Key'}
+                </button>
+                {vaultConfig && (
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      clearLocalEncryptedVault();
+                      setVaultConfig(null);
+                    }}
+                  >
+                    Lock
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {vaultSetupOpen && (
+              <div
+                style={{
+                  border: '1px solid var(--stone-border, #D5CBB8)',
+                  borderRadius: 8,
+                  padding: 10,
+                  background: 'var(--canvas-bg, #F3EFE6)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <input
+                    type="password"
+                    className="text-input"
+                    style={{ flex: 1, minWidth: 160 }}
+                    value={vaultPassphrase}
+                    onChange={(e) => setVaultPassphrase(e.target.value)}
+                    placeholder="Cloud .yantra-vault passphrase (optional)"
+                  />
+                  <button
+                    className="btn btn-ink"
+                    disabled={vaultBusy || !isOnline}
+                    onClick={() => void handleUnlockCloudVault()}
+                  >
+                    ☁ Load Cloud Vault
+                  </button>
+                </div>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <select
+                    className="palette-select"
+                    style={{ width: 130 }}
+                    value={vaultProviderInput}
+                    onChange={(e) => setVaultProviderInput(e.target.value as AIProviderId)}
+                  >
+                    <option value="openrouter">OpenRouter</option>
+                    <option value="gemini">Google Gemini</option>
+                    <option value="anthropic">Anthropic Claude</option>
+                    <option value="openai">OpenAI</option>
+                  </select>
+                  <input
+                    type="password"
+                    className="text-input"
+                    style={{ flex: 1, minWidth: 160 }}
+                    value={vaultKeyInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setVaultKeyInput(val);
+                      if (val.trim().length > 6) setVaultProviderInput(inferProviderFromKey(val));
+                    }}
+                    placeholder="Or paste API key (encrypted locally)…"
+                  />
+                  <button
+                    className="btn btn-primary"
+                    disabled={vaultBusy}
+                    onClick={() => void handleSaveVaultKey()}
+                  >
+                    Save Encrypted
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="folder-bar">
               <div>
                 <span className="file-meta">Upload .md, .txt, .docx, or .pdf</span>
                 <span className="file-meta" style={{ color: 'var(--graphite-ink)' }}>{docFileStatus}</span>
               </div>
-              <button className="btn btn-ink" onClick={() => docFileInputRef.current?.click()}>Choose File…</button>
+              <button className="btn btn-ink" disabled={Boolean(docBusy)} onClick={() => docFileInputRef.current?.click()}>Choose File…</button>
               <input
                 ref={docFileInputRef}
                 type="file"
@@ -2101,10 +2470,12 @@ export default function App() {
                   const file = e.target.files?.[0];
                   if (!file) return;
                   setDocFileStatus(`Reading ${file.name}...`);
+                  setDocAiError(null);
                   try {
                     const res = await readDocumentFileToMarkdown(file);
                     setDocSourceText(res.text);
                     setDocFileStatus(res.summary);
+                    setDocStep('input');
                   } catch (err) {
                     setDocFileStatus(err instanceof Error ? err.message : 'Error reading file');
                   }
@@ -2112,6 +2483,7 @@ export default function App() {
                 }}
               />
             </div>
+
             <div className="folder-bar" style={{ flexWrap: 'wrap', gap: 8 }}>
               <div style={{ display: 'flex', gap: 10, fontSize: 12 }}>
                 <label><input type="radio" checked={docTargetMode === 'tabs'} onChange={() => setDocTargetMode('tabs')} /> Separate Workbook Tabs</label>
@@ -2122,6 +2494,7 @@ export default function App() {
                 <input type="checkbox" checked={docAutoFold} onChange={(e) => setDocAutoFold(e.target.checked)} /> Auto-fold deep branches
               </label>
             </div>
+
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <input
                 type="text"
@@ -2129,11 +2502,11 @@ export default function App() {
                 style={{ flex: 1, minWidth: 220 }}
                 value={docTopicQuery}
                 onChange={(e) => setDocTopicQuery(e.target.value)}
-                placeholder="Topics / sections to extract (comma-separated, e.g. Commercials, T&C, Technical)"
+                placeholder="Describe content/sections to find (e.g. Commercials, T&C, Datacenter & Technical)"
               />
               <select
                 className="palette-select"
-                style={{ maxWidth: 210 }}
+                style={{ maxWidth: 230 }}
                 value={selectedKoshModel}
                 onChange={(e) => setSelectedKoshModel(e.target.value)}
               >
@@ -2142,30 +2515,48 @@ export default function App() {
                 ))}
               </select>
             </div>
+
+            {docAiError && (
+              <div style={{ padding: '8px 10px', borderRadius: 6, background: 'rgba(200,75,49,0.1)', border: '1px solid var(--brand-coral)', color: '#8E2D1E', fontSize: 12.5 }}>
+                {docAiError}
+              </div>
+            )}
+
+            {docBusy && (
+              <div style={{ padding: '8px 10px', borderRadius: 6, background: 'var(--canvas-bg, #F3EFE6)', border: '1px solid var(--stone-border, #D5CBB8)', fontSize: 12.5, fontWeight: 600 }}>
+                ⏳ {docBusy}
+              </div>
+            )}
+
             {docStep === 'input' ? (
               <>
                 <textarea
                   className="text-input"
-                  rows={7}
+                  rows={6}
                   value={docSourceText}
                   onChange={(e) => setDocSourceText(e.target.value)}
                   placeholder="Paste document text or choose a .pdf / .docx / .md file above..."
                 />
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                  <button className="btn" onClick={() => setDocModalOpen(false)}>Cancel</button>
-                  <button className="btn btn-ink" onClick={handleScanDocument}>1. Scan Sections</button>
-                  <button className="btn btn-primary" onClick={handleRunDocImport}>Direct Build</button>
+                  <button className="btn" disabled={Boolean(docBusy)} onClick={() => setDocModalOpen(false)}>Cancel</button>
+                  <button
+                    className="btn btn-primary"
+                    disabled={!isOnline || Boolean(docBusy)}
+                    onClick={() => void handleScanDocument()}
+                  >
+                    1. AI Scan Document
+                  </button>
                 </div>
               </>
             ) : (
               <>
                 <div className="browser-col">
                   <div className="browser-col-header">
-                    Confirmed Matches ({docMatches.filter((m) => m.confirmed).length} / {docMatches.length})
+                    AI Discovered Sections ({docMatches.filter((m) => m.confirmed).length} / {docMatches.length} confirmed)
                   </div>
                   <div className="file-list" style={{ maxHeight: 220 }}>
                     {docMatches.length === 0 ? (
-                      <div className="file-row"><span className="file-meta">No matching sections found. Try broader keywords.</span></div>
+                      <div className="file-row"><span className="file-meta">No matching sections found.</span></div>
                     ) : (
                       docMatches.map((m) => (
                         <label key={m.id} className="file-row" style={{ cursor: 'pointer', alignItems: 'flex-start', gap: 8 }}>
@@ -2179,8 +2570,9 @@ export default function App() {
                             }
                           />
                           <div style={{ flex: 1 }}>
-                            <strong>[{m.queryTopic}] {m.heading}</strong>
-                            <span className="file-meta" style={{ display: 'block' }}>{m.snippet}…</span>
+                            <strong>[{m.queryTopic}] {m.heading}</strong>{' '}
+                            <span className="file-meta">({m.pages})</span>
+                            <span className="file-meta" style={{ display: 'block' }}>{m.snippet}</span>
                           </div>
                         </label>
                       ))
@@ -2188,8 +2580,14 @@ export default function App() {
                   </div>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                  <button className="btn" onClick={() => setDocStep('input')}>← Back</button>
-                  <button className="btn btn-primary" onClick={handleRunDocImport}>2. Build Confirmed Maps</button>
+                  <button className="btn" disabled={Boolean(docBusy)} onClick={() => setDocStep('input')}>← Back</button>
+                  <button
+                    className="btn btn-primary"
+                    disabled={!isOnline || Boolean(docBusy) || docMatches.filter((m) => m.confirmed).length === 0}
+                    onClick={() => void handleRunDocImport()}
+                  >
+                    2. Build AI Mindmap(s)
+                  </button>
                 </div>
               </>
             )}
@@ -2374,14 +2772,29 @@ export default function App() {
         }}
       >
         {workbookTabs.map((tab) => (
-          <button
+          <div
             key={tab.id}
-            className={`btn ${tab.id === activeTabId ? 'btn-ink' : ''}`}
-            style={{ padding: '3px 10px', fontSize: 12, whiteSpace: 'nowrap' }}
-            onClick={() => switchWorkbookTab(tab)}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
           >
-            {tab.title}
-          </button>
+            <button
+              className={`btn ${tab.id === activeTabId ? 'btn-ink' : ''}`}
+              style={{ padding: '3px 10px', fontSize: 12, whiteSpace: 'nowrap', borderTopRightRadius: 0, borderBottomRightRadius: 0 }}
+              onClick={() => switchWorkbookTab(tab)}
+            >
+              {tab.title}
+            </button>
+            <button
+              className={`btn ${tab.id === activeTabId ? 'btn-ink' : ''}`}
+              style={{ padding: '3px 6px', fontSize: 11, borderTopLeftRadius: 0, borderBottomLeftRadius: 0, opacity: 0.8 }}
+              title={`Close tab "${tab.title}"`}
+              onClick={(e) => {
+                e.stopPropagation();
+                closeWorkbookTab(tab.id);
+              }}
+            >
+              ×
+            </button>
+          </div>
         ))}
         <button
           className="btn"
@@ -2428,8 +2841,9 @@ export default function App() {
               className="btn"
               style={{ padding: '2px 6px', fontSize: 11 }}
               onClick={() => {
-                setHiddenArtifactIds([]);
+                updateHiddenArtifacts([]);
                 setHiddenTrayOpen(false);
+                persistState('ARTIFACTS RESTORED');
                 scheduleRender();
               }}
             >
@@ -2447,7 +2861,8 @@ export default function App() {
                   className="btn"
                   style={{ padding: '2px 6px', fontSize: 11 }}
                   onClick={() => {
-                    setHiddenArtifactIds((prev) => prev.filter((x) => x !== hid));
+                    updateHiddenArtifacts((prev) => prev.filter((x) => x !== hid));
+                    persistState('ARTIFACT RESTORED');
                     scheduleRender();
                   }}
                 >
