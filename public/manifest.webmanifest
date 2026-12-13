@@ -2,7 +2,7 @@
   "id": "./",
   "name": "Mandala — Spatial Thinking",
   "short_name": "Mandala",
-  "description": "Contemplative spatial mindmapping and visual thinking workspace powered by Project Yantra.",
+  "description": "Contemplative spatial mindmapping and visual thinking workspace.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
