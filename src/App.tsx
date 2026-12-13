@@ -1206,7 +1206,6 @@ export default function App() {
     }
     // Fallback / Replace / Attach single-map import
     if (!docSourceText.trim()) return;
-    const s = stateRef.current;
     const generated = parseDocumentOffline(docSourceText, s.palette, docAutoFold);
     if (!generated.length) return;
     pushHistory();

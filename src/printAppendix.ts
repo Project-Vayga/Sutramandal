@@ -11,14 +11,35 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
+type RawStrokePoint = { x: number; y: number } | [number, number];
+
+function extractStrokePoints(st: SketchStroke): Array<{ x: number; y: number }> {
+  const raw = (st as unknown as { pts?: RawStrokePoint[]; points?: RawStrokePoint[] });
+  const list = raw.pts || raw.points || [];
+  const out: Array<{ x: number; y: number }> = [];
+  for (const pt of list) {
+    if (Array.isArray(pt) && pt.length >= 2) {
+      out.push({ x: Number(pt[0]), y: Number(pt[1]) });
+    } else if (pt && typeof pt === 'object' && 'x' in pt && 'y' in pt) {
+      out.push({ x: Number(pt.x), y: Number(pt.y) });
+    }
+  }
+  return out;
+}
+
 function renderSketchToSvg(sk: YantraSketchCard): string {
   const strokes: SketchStroke[] = sk.strokes || [];
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-  for (const st of strokes) {
-    for (const pt of st.points || []) {
+  const parsedStrokes = strokes.map((st) => ({
+    stroke: st,
+    pts: extractStrokePoints(st),
+  }));
+
+  for (const { pts } of parsedStrokes) {
+    for (const pt of pts) {
       minX = Math.min(minX, pt.x);
       minY = Math.min(minY, pt.y);
       maxX = Math.max(maxX, pt.x);
@@ -33,13 +54,13 @@ function renderSketchToSvg(sk: YantraSketchCard): string {
   const vbY = Math.floor(minY - pad);
   const vbW = Math.max(60, Math.ceil(maxX - minX + pad * 2));
   const vbH = Math.max(40, Math.ceil(maxY - minY + pad * 2));
-  const paths = strokes
-    .filter((st) => st.points && st.points.length > 0)
-    .map((st) => {
-      const d = st.points
-        .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+  const paths = parsedStrokes
+    .filter(({ pts }) => pts.length > 0)
+    .map(({ stroke, pts }) => {
+      const d = pts
+        .map((p: { x: number; y: number }, idx: number) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
         .join(' ');
-      return `<path d="${d}" fill="none" stroke="${escapeHtml(st.color || '#1C1E21')}" stroke-width="${st.width || 2.2}" stroke-linecap="round" stroke-linejoin="round" />`;
+      return `<path d="${d}" fill="none" stroke="${escapeHtml(stroke.color || '#1C1E21')}" stroke-width="${stroke.width || 2.2}" stroke-linecap="round" stroke-linejoin="round" />`;
     })
     .join('');
   return `<svg viewBox="${vbX} ${vbY} ${vbW} ${vbH}" style="width:100%;max-height:240px;background:#fff;border:1px solid #d5cbb8;border-radius:6px;">${paths}</svg>`;
