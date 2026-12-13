@@ -441,14 +441,16 @@
       z-index: 180;
       background: var(--brand-navy);
       color: #FFFFFF;
-      border-radius: 4px;
+      border-radius: 8px;
       padding: 4px 6px;
       gap: 4px;
       align-items: center;
-      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.24);
       transform: translate(-50%, -100%);
       pointer-events: auto;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
+      max-width: calc(100vw - 20px);
+      overflow-x: auto;
     }
 
     .ctx-btn {
@@ -978,6 +980,7 @@
           <button class="dropdown-item" onclick="createNewMap()"><span>New Map</span><span class="ext">New</span></button>
           <button class="dropdown-item" onclick="document.getElementById('fileInput').click()"><span>Open Local File…</span><span class="ext">.mm / .json</span></button>
           <button class="dropdown-item" onclick="saveLocalMMExplicit()"><span>Save Local</span><span class="ext">Ctrl+S</span></button>
+          <button class="dropdown-item" onclick="openCloseMapModal()"><span>Close Map</span><span class="ext">Close</span></button>
           <button class="dropdown-item" onclick="openCloseMapModal()"><span>Switch / Recent Maps</span><span class="ext">Hub</span></button>
           <div class="dropdown-divider"></div>
           <button class="dropdown-item" onclick="openDocImportModal()"><span>Import Document to Map…</span><span class="ext">PDF / DOCX</span></button>
@@ -1544,7 +1547,7 @@
       selectedId: 'root',
       selectedType: 'node',
       reparentSourceId: null,
-      contextBarHidden: false,
+      contextBarHidden: true,
       panX: window.innerWidth / 2,
       panY: window.innerHeight / 2,
       scale: 1,
@@ -2021,7 +2024,7 @@
       state.sketches = [];
       state.selectedId = 'root';
       state.selectedType = 'node';
-      state.contextBarHidden = false;
+      state.contextBarHidden = true;
       state.driveFileId = null;
       state.driveFileName = null;
       syncMapTitleInputs();
@@ -2996,7 +2999,7 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
         state.sketches.push(newSketch);
         state.selectedId = newSketch.id;
         state.selectedType = 'sketch';
-        state.contextBarHidden = false;
+        state.contextBarHidden = true;
       }
       saveState(false);
       render();
@@ -3092,6 +3095,15 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
     let offsetWorldX = 0, offsetWorldY = 0;
     let lastTapTime = 0;
     let lastTapId = null;
+    let longPressTimer = null;
+    let longPressTriggered = false;
+
+    function clearLongPressTimer() {
+      if (longPressTimer !== null) {
+        clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    }
 
     function screenToWorld(clientX, clientY) {
       const rect = canvas.getBoundingClientRect();
@@ -3141,6 +3153,8 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
 
       // Two or more fingers => strictly multitouch zoom/pan, never node drag
       if (activePointers.size >= 2) {
+        clearLongPressTimer();
+        longPressTriggered = false;
         interactionMode = 'multitouch';
         pinchUnlocked = false;
         candidateItem = null;
@@ -3180,11 +3194,14 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
 
         state.selectedId = item.id;
         state.selectedType = type;
-        state.contextBarHidden = false;
+        // Light touch only selects — never pops up the action bar
+        state.contextBarHidden = true;
+        longPressTriggered = false;
+        clearLongPressTimer();
         updateFormatToolbarState();
         syncNotePanelWithSelection();
 
-        if (lastTapId === item.id && (now - lastTapTime) < 500) {
+        if (lastTapId === item.id && (now - lastTapTime) < 420) {
           lastTapTime = 0;
           lastTapId = null;
           interactionMode = 'idle';
@@ -3205,8 +3222,21 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
         offsetWorldX = world.x - item.x;
         offsetWorldY = world.y - item.y;
         container.style.cursor = 'grabbing';
+
+        // Long-press (420ms hold without moving) reveals the node action pill
+        longPressTimer = setTimeout(() => {
+          if (interactionMode === 'node' && candidateItem === item && !isDraggingItem) {
+            longPressTriggered = true;
+            state.contextBarHidden = false;
+            if (navigator.vibrate) { try { navigator.vibrate(15); } catch (_) {} }
+            scheduleRender();
+          }
+        }, 420);
+
         scheduleRender();
       } else {
+        clearLongPressTimer();
+        longPressTriggered = false;
         // Strictly lock interaction to PAN mode — boxes will NOT move
         interactionMode = 'pan';
         candidateItem = null;
@@ -3258,12 +3288,14 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
       }
 
       if (interactionMode === 'node' && candidateItem && e.pointerId === activePrimaryPointerId) {
+        if (longPressTriggered) return;
         const dx = e.clientX - downScreenX;
         const dy = e.clientY - downScreenY;
-        if (!isDraggingItem && Math.hypot(dx, dy) > 5) {
+        if (!isDraggingItem && Math.hypot(dx, dy) > 6) {
+          clearLongPressTimer();
           pushHistory();
           isDraggingItem = true;
-          state.contextBarHidden = true; // hide pill while dragging to prevent flicker
+          state.contextBarHidden = true;
         }
         if (isDraggingItem) {
           const world = screenToWorld(e.clientX, e.clientY);
@@ -3303,6 +3335,7 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
     });
 
     function handlePointerRelease(e) {
+      clearLongPressTimer();
       try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
       activePointers.delete(e.pointerId);
 
@@ -3310,17 +3343,18 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
         activePointers.clear();
         if (interactionMode === 'node' && candidateItem) {
           if (isDraggingItem) {
-            state.contextBarHidden = false;
+            state.contextBarHidden = true;
             saveState(false);
-          } else {
+          } else if (!longPressTriggered) {
             state.selectedId = candidateItem.id;
             state.selectedType = candidateType;
-            state.contextBarHidden = false;
+            state.contextBarHidden = true;
           }
           scheduleRender();
         }
         interactionMode = 'idle';
         activePrimaryPointerId = null;
+        longPressTriggered = false;
         pinchUnlocked = false;
         candidateItem = null;
         dragSubtreeNodes = [];
@@ -3338,6 +3372,24 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
       const factor = e.deltaY < 0 ? 1.08 : 0.92;
       zoomBy(factor, e.clientX, e.clientY);
     }, { passive: false });
+
+    canvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      clearLongPressTimer();
+      const world = screenToWorld(e.clientX, e.clientY);
+      const hitObj = findItemAt(world.x, world.y);
+      if (hitObj) {
+        state.selectedId = hitObj.item.id;
+        state.selectedType = hitObj.type;
+        state.contextBarHidden = false;
+        updateFormatToolbarState();
+        syncNotePanelWithSelection();
+        scheduleRender();
+      } else {
+        state.contextBarHidden = true;
+        scheduleRender();
+      }
+    });
 
     canvas.addEventListener('dblclick', (e) => {
       const world = screenToWorld(e.clientX, e.clientY);
@@ -3387,7 +3439,7 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
       state.stickies.push(sticky);
       state.selectedId = sticky.id;
       state.selectedType = 'sticky';
-      state.contextBarHidden = false;
+      state.contextBarHidden = true;
       saveState(false);
       render();
       openEditor(sticky);
@@ -3609,7 +3661,7 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
       state.sketches = [];
       state.selectedId = 'root';
       state.selectedType = 'node';
-      state.contextBarHidden = false;
+      state.contextBarHidden = true;
       state.driveFileId = null;
       state.driveFileName = null;
       syncMapTitleInputs();
@@ -3637,7 +3689,7 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
       state.nodes.push(newNode);
       state.selectedId = newNode.id;
       state.selectedType = 'node';
-      state.contextBarHidden = false;
+      state.contextBarHidden = true;
       if (state.layoutMode !== 'manual') applyAutoLayout(state.layoutMode);
       saveState(false);
       render();
@@ -3662,7 +3714,7 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
       state.nodes.push(newNode);
       state.selectedId = newNode.id;
       state.selectedType = 'node';
-      state.contextBarHidden = false;
+      state.contextBarHidden = true;
       if (state.layoutMode !== 'manual') applyAutoLayout(state.layoutMode);
       saveState(false);
       render();
@@ -4028,7 +4080,7 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
         candidateItem = null;
         isDraggingItem = false;
         isPanning = false;
-        state.contextBarHidden = false;
+        state.contextBarHidden = true;
         saveState(false);
         fitMapToViewport();
         closeDriveModal();
@@ -4249,7 +4301,7 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
         candidateItem = null;
         isDraggingItem = false;
         isPanning = false;
-        state.contextBarHidden = false;
+        state.contextBarHidden = true;
         state.driveFileId = null;
         state.driveFileName = file.name.endsWith('.mm') ? file.name : `${getRootSlug()}.mm`;
         saveState(false);
