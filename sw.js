@@ -1,9 +1,9 @@
-const CACHE_NAME = 'sutramandal-offline-v8';
+const CACHE_NAME = 'sutramandal-offline-v9';
 const ASSETS_TO_CACHE = [
-  '/',
-  '/index.html',
-  '/manifest.webmanifest',
-  '/icon.svg',
+  './',
+  './index.html',
+  './manifest.webmanifest',
+  './icon.svg',
   'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
   'https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js',
   'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js'
@@ -30,7 +30,9 @@ self.addEventListener('fetch', (event) => {
   if (
     event.request.url.includes('googleapis.com') ||
     event.request.url.includes('accounts.google.com') ||
-    event.request.url.includes('generativelanguage.googleapis.com')
+    event.request.url.includes('generativelanguage.googleapis.com') ||
+    event.request.url.includes('login.microsoftonline.com') ||
+    event.request.url.includes('graph.microsoft.com')
   ) {
     return;
   }
@@ -40,7 +42,7 @@ self.addEventListener('fetch', (event) => {
         const clone = response.clone();
         caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         return response;
-      }).catch(() => caches.match('/index.html'));
+      }).catch(() => caches.match('./index.html'));
     })
   );
 });

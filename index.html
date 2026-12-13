@@ -10,9 +10,9 @@
   <title>Sutramandal — Spatial Mindmapping &amp; Visual Thinking</title>
   <meta name="description" content="Sutramandal is a spatial mindmapping and visual thinking workspace that syncs standard .mm mindmaps with Google Drive." />
 
-  <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-  <link rel="apple-touch-icon" href="/icon-192.png" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
 
   <!-- Typography: Roboto, EB Garamond & Space Mono -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -956,7 +956,8 @@
       <!-- Multi-Palette Collection & 5-Color Swatches -->
       <div class="swatch-group" id="swatchBar" title="Choose Theme Collection & Node Accent Color">
         <select id="paletteSelect" class="palette-select" onchange="applyPaletteTheme(this.value, true)" title="Select Theme & Color Collection">
-          <option value="brand">Navy &amp; Coral</option>
+          <option value="sutra">Sutra Canvas (Indic)</option>
+          <option value="brand">Corporate Canvas (Navy &amp; Coral)</option>
           <option value="warm">Warm Paper</option>
           <option value="cobalt">Slate &amp; Cobalt</option>
           <option value="midnight">Midnight Dark</option>
@@ -975,6 +976,8 @@
 
       <button class="btn" onclick="undo()" title="Undo [Ctrl+Z]">↶</button>
       <button class="btn" onclick="redo()" title="Redo [Ctrl+Y]">↷</button>
+
+      <button class="btn" id="anvayaBrandBtn" onclick="openAnvayaBrandingModal()" title="Anvaya Canvas Switcher, Corporate/Client Logo Slots & Yantra Auth">🎨 Brand &amp; Auth</button>
 
       <!-- Export & Open Standards Menu -->
       <div class="dropdown" id="exportDropdown">
@@ -1256,7 +1259,7 @@
       <span>•</span>
       <span id="sync-status">READY (.MM NATIVE)</span>
       <span>•</span>
-      <a href="/privacy.html" target="_blank" style="color:inherit; text-decoration:underline;">Privacy Policy</a>
+      <a href="./privacy.html" target="_blank" style="color:inherit; text-decoration:underline;">Privacy Policy</a>
     </div>
     <div class="control-pill">
       <button class="btn" style="padding:3px 8px;" onclick="zoomBy(1.15)">+</button>
@@ -1270,7 +1273,7 @@
   <section aria-hidden="true" style="position:absolute; left:-9999px; width:1px; height:1px; overflow:hidden;">
     <h1>Sutramandal</h1>
     <p>Sutramandal is a free spatial mindmapping and visual thinking application. Users can create, edit, and organize mindmaps locally without logging in, or optionally connect Google Drive to save and sync .mm mindmap files.</p>
-    <a href="https://sutramandal.netlify.app/privacy.html">Privacy Policy</a>
+    <a href="https://project-vayga.github.io/Sutramandal/privacy.html">Privacy Policy</a>
   </section>
 
   <script>
@@ -1297,7 +1300,7 @@
 
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/sw.js')
+        navigator.serviceWorker.register('./sw.js')
           .then(reg => console.log('Sutramandal SW active:', reg.scope))
           .catch(err => console.warn('Sutramandal SW error:', err));
       });
@@ -1338,6 +1341,12 @@
     const contextBar = document.getElementById('node-context-bar');
 
     const PALETTES = {
+      sutra: {
+        name: 'SUTRA CANVAS', canvasBg: '#F3EFE6', surfaceBg: '#FAF8F4', nodeFill: '#FAF8F4', rootFill: '#4A6B5D',
+        ink: '#1C1E21', ash: '#5C4033', border: '#D5CBB8', navy: '#1C1E21', coral: '#C84B31', cobalt: '#4A6B5D', teal: '#4A6B5D', amber: '#D49B35',
+        fontHeader: "'EB Garamond', Georgia, serif", fontBody: "'EB Garamond', Georgia, serif",
+        swatches: ['#4A6B5D', '#C84B31', '#D49B35', '#5C4033', '#1C1E21']
+      },
       brand: {
         name: 'NAVY & CORAL', canvasBg: '#FFFFFF', surfaceBg: '#F7F8FA', nodeFill: '#F7F8FA', rootFill: '#002870',
         ink: '#002870', ash: '#5A657D', border: '#DCE1EB', navy: '#002870', coral: '#FF5539', cobalt: '#1C38F5', teal: '#00B290', amber: '#FFB600',
@@ -3287,6 +3296,9 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
       rootStyle.setProperty('--brand-cobalt', pal.cobalt);
       rootStyle.setProperty('--brand-teal', pal.teal);
       rootStyle.setProperty('--brand-amber', pal.amber);
+      rootStyle.setProperty('--font-header', pal.fontHeader || "'Roboto', sans-serif");
+      rootStyle.setProperty('--font-body', pal.fontBody || "'Roboto', sans-serif");
+      document.documentElement.setAttribute('data-anvaya-canvas', paletteKey === 'sutra' ? 'sutra' : 'corporate');
 
       const selEl = document.getElementById('paletteSelect');
       if (selEl && selEl.value !== paletteKey) selEl.value = paletteKey;
@@ -3579,7 +3591,10 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
     /**************************************************************
      * 10. GOOGLE DRIVE VAULT & EXPORT ENGINE
      **************************************************************/
-    const CLIENT_ID = '1004652114015-qrnt4qp1v7si4s4c7uo0ujtv58c9lodm.apps.googleusercontent.com';
+    const DEFAULT_GOOGLE_CLIENT_ID = '1004652114015-qrnt4qp1v7si4s4c7uo0ujtv58c9lodm.apps.googleusercontent.com';
+    function getGoogleClientId() {
+      return (localStorage.getItem('yantra_google_client_id') || '').trim() || DEFAULT_GOOGLE_CLIENT_ID;
+    }
     const SCOPES = 'https://www.googleapis.com/auth/drive.file';
     let tokenClient = null;
     let accessToken = sessionStorage.getItem('sm_gdrive_token') || null;
@@ -3625,9 +3640,9 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
         return;
       }
       if (isCapacitorNative()) {
-        const redirectUri = 'https://sutramandal.netlify.app/oauth-callback.html';
+        const redirectUri = 'https://project-vayga.github.io/Sutramandal/oauth-callback.html';
         const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth' +
-          `?client_id=${encodeURIComponent(CLIENT_ID)}` +
+          `?client_id=${encodeURIComponent(getGoogleClientId())}` +
           `&redirect_uri=${encodeURIComponent(redirectUri)}` +
           `&response_type=token` +
           `&scope=${encodeURIComponent(SCOPES)}` +
@@ -3646,7 +3661,7 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
         return;
       }
       tokenClient = google.accounts.oauth2.initTokenClient({
-        client_id: CLIENT_ID,
+        client_id: getGoogleClientId(),
         scope: SCOPES,
         ux_mode: 'popup',
         callback: async (resp) => {
@@ -3891,6 +3906,32 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
 
       drawMapOnContext(offCtx, -minX + margin, -minY + margin + titleHeaderH, 1, false);
 
+      // Anvaya Slice B: Stamp client-side Corporate & Client logos in top-right header
+      try {
+        const logos = await anvayaLogoStore.getAllLogos();
+        let rightCursor = exportWidth - 32;
+        const maxLogoH = 38;
+        const maxLogoW = 140;
+        for (const slotKey of ['client', 'corporate']) {
+          const asset = logos[slotKey];
+          if (!asset || !asset.dataUrl) continue;
+          const img = await new Promise((res, rej) => {
+            const el = new Image();
+            el.onload = () => res(el);
+            el.onerror = rej;
+            el.src = asset.dataUrl;
+          });
+          const ratio = Math.min(maxLogoW / img.width, maxLogoH / img.height, 1);
+          const drawW = img.width * ratio;
+          const drawH = img.height * ratio;
+          rightCursor -= drawW;
+          offCtx.drawImage(img, rightCursor, 26 + (maxLogoH - drawH) / 2, drawW, drawH);
+          rightCursor -= 18;
+        }
+      } catch (logoErr) {
+        console.warn('Anvaya logo stamp skipped:', logoErr);
+      }
+
       offCtx.font = '400 11px "Space Mono", monospace';
       offCtx.fillStyle = pal.ash;
       offCtx.textAlign = 'right';
@@ -4003,6 +4044,211 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
     updateFormatToolbarState();
     syncNotePanelWithSelection();
     resizeCanvas();
+  </script>
+
+  <!-- Anvaya Slice B: Multi-Canvas, Client-Side Logo Slots & Yantra Auth Modal -->
+  <div id="anvayaBrandModal" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(15,23,42,0.55); align-items:center; justify-content:center; padding:16px;" onclick="if(event.target===this) closeAnvayaBrandingModal()">
+    <div style="background:var(--surface-bg,#FAF8F4); color:var(--graphite-ink,#1C1E21); border:1px solid var(--stone-border,#D5CBB8); border-radius:12px; width:100%; max-width:520px; max-height:88vh; overflow-y:auto; padding:20px; box-shadow:0 20px 50px rgba(0,0,0,0.25); font-family:var(--font-body,sans-serif);">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+        <div>
+          <div style="font-weight:700; font-size:18px;">Anvaya Brand, Logos &amp; Auth</div>
+          <div style="font-size:12px; color:var(--muted-ash,#5A657D);">Multi-canvas isolation • Local IndexedDB logo slots • Shared Yantra OAuth</div>
+        </div>
+        <button class="btn" onclick="closeAnvayaBrandingModal()" style="padding:4px 10px;">✕</button>
+      </div>
+
+      <div style="margin-bottom:16px; padding:12px; border:1px solid var(--stone-border,#D5CBB8); border-radius:8px; background:var(--canvas-bg,#FFFFFF);">
+        <div style="font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; margin-bottom:8px;">1. Active Canvas Identity</div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn" onclick="applyPaletteTheme('sutra', true)" style="flex:1; min-width:160px;">🪔 Sutra Canvas (Indic)</button>
+          <button class="btn" onclick="applyPaletteTheme('brand', true)" style="flex:1; min-width:160px;">🏢 Corporate Canvas (White)</button>
+        </div>
+      </div>
+
+      <div style="margin-bottom:16px; padding:12px; border:1px solid var(--stone-border,#D5CBB8); border-radius:8px; background:var(--canvas-bg,#FFFFFF);">
+        <div style="font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; margin-bottom:6px;">2. Deliverable Logo Slots (PDF Export)</div>
+        <div style="font-size:11px; color:var(--muted-ash,#5A657D); margin-bottom:10px;">Stored locally on your device only (zero server uploads). PNG, SVG, WebP, or JPG up to 1.5 MB.</div>
+
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px;">
+          <div>
+            <div style="font-size:13px; font-weight:600;">Corporate Logo</div>
+            <div id="anvayaLogoStatusCorporate" style="font-size:11px; color:var(--muted-ash);">None set</div>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <img id="anvayaLogoPreviewCorporate" alt="" style="display:none; max-height:28px; max-width:90px; object-fit:contain; border:1px solid var(--stone-border); border-radius:4px; padding:2px; background:#fff;" />
+            <input type="file" id="anvayaLogoInputCorporate" accept="image/png,image/jpeg,image/svg+xml,image/webp" style="display:none;" onchange="handleAnvayaLogoUpload('corporate', this)" />
+            <button class="btn" onclick="document.getElementById('anvayaLogoInputCorporate').click()">Upload</button>
+            <button class="btn" onclick="clearAnvayaLogo('corporate')">Clear</button>
+          </div>
+        </div>
+
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+          <div>
+            <div style="font-size:13px; font-weight:600;">Target Client Logo</div>
+            <div id="anvayaLogoStatusClient" style="font-size:11px; color:var(--muted-ash);">None set</div>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <img id="anvayaLogoPreviewClient" alt="" style="display:none; max-height:28px; max-width:90px; object-fit:contain; border:1px solid var(--stone-border); border-radius:4px; padding:2px; background:#fff;" />
+            <input type="file" id="anvayaLogoInputClient" accept="image/png,image/jpeg,image/svg+xml,image/webp" style="display:none;" onchange="handleAnvayaLogoUpload('client', this)" />
+            <button class="btn" onclick="document.getElementById('anvayaLogoInputClient').click()">Upload</button>
+            <button class="btn" onclick="clearAnvayaLogo('client')">Clear</button>
+          </div>
+        </div>
+      </div>
+
+      <div style="padding:12px; border:1px solid var(--stone-border,#D5CBB8); border-radius:8px; background:var(--canvas-bg,#FFFFFF);">
+        <div style="font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; margin-bottom:6px;">3. Shared Yantra Google OAuth Client ID</div>
+        <div style="font-size:11px; color:var(--muted-ash,#5A657D); margin-bottom:8px;">Paste your single shared Yantra Web Client ID here so Sutramandal authenticates through the same Google Cloud OAuth client as Ekam.</div>
+        <input id="anvayaGoogleClientIdInput" type="text" placeholder="xxxx.apps.googleusercontent.com" style="width:100%; padding:8px 10px; border:1px solid var(--stone-border,#CBD5E1); border-radius:6px; font-family:'Space Mono',monospace; font-size:12px; margin-bottom:8px; user-select:text; -webkit-user-select:text;" />
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button class="btn" onclick="saveAnvayaGoogleClientId()">Save Client ID</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    /**************************************************************
+     * ANVAYA SLICE B: INDEXEDDB LOGO SLOT STORE & BRANDING MODAL
+     **************************************************************/
+    const anvayaLogoStore = (() => {
+      const DB_NAME = 'yantra_anvaya_logos_v1';
+      const STORE_NAME = 'logo_slots';
+      const APP_ID = 'sutramandal';
+      const MAX_BYTES = 1500000;
+      const keyFor = (slot) => `${APP_ID}::${slot}`;
+
+      function openDb() {
+        return new Promise((resolve, reject) => {
+          const req = indexedDB.open(DB_NAME, 1);
+          req.onupgradeneeded = () => {
+            if (!req.result.objectStoreNames.contains(STORE_NAME)) {
+              req.result.createObjectStore(STORE_NAME);
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+      }
+
+      async function saveLogoFile(slot, file) {
+        if (!['image/png', 'image/jpeg', 'image/svg+xml', 'image/webp'].includes(file.type)) {
+          throw new Error('Unsupported format. Please use PNG, SVG, WebP, or JPEG.');
+        }
+        if (file.size > MAX_BYTES) {
+          throw new Error('Logo exceeds 1.5 MB limit.');
+        }
+        const dataUrl = await new Promise((res, rej) => {
+          const r = new FileReader();
+          r.onload = () => res(String(r.result));
+          r.onerror = () => rej(r.error);
+          r.readAsDataURL(file);
+        });
+        const asset = { slot, name: file.name, mimeType: file.type, dataUrl, updatedAt: new Date().toISOString() };
+        const db = await openDb();
+        await new Promise((res, rej) => {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          tx.objectStore(STORE_NAME).put(asset, keyFor(slot));
+          tx.oncomplete = () => res();
+          tx.onerror = () => rej(tx.error);
+        });
+        return asset;
+      }
+
+      async function getLogo(slot) {
+        const db = await openDb();
+        return new Promise((res, rej) => {
+          const tx = db.transaction(STORE_NAME, 'readonly');
+          const req = tx.objectStore(STORE_NAME).get(keyFor(slot));
+          req.onsuccess = () => res(req.result || null);
+          req.onerror = () => rej(req.error);
+        });
+      }
+
+      async function getAllLogos() {
+        const [corporate, client] = await Promise.all([getLogo('corporate'), getLogo('client')]);
+        const out = {};
+        if (corporate) out.corporate = corporate;
+        if (client) out.client = client;
+        return out;
+      }
+
+      async function clearLogo(slot) {
+        const db = await openDb();
+        await new Promise((res, rej) => {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          tx.objectStore(STORE_NAME).delete(keyFor(slot));
+          tx.oncomplete = () => res();
+          tx.onerror = () => rej(tx.error);
+        });
+      }
+
+      return { saveLogoFile, getLogo, getAllLogos, clearLogo };
+    })();
+
+    async function refreshAnvayaLogoPreviews() {
+      for (const slot of ['corporate', 'client']) {
+        const cap = slot.charAt(0).toUpperCase() + slot.slice(1);
+        const statusEl = document.getElementById('anvayaLogoStatus' + cap);
+        const imgEl = document.getElementById('anvayaLogoPreview' + cap);
+        try {
+          const asset = await anvayaLogoStore.getLogo(slot);
+          if (asset && asset.dataUrl) {
+            statusEl.textContent = asset.name;
+            imgEl.src = asset.dataUrl;
+            imgEl.style.display = 'inline-block';
+          } else {
+            statusEl.textContent = 'None set';
+            imgEl.style.display = 'none';
+          }
+        } catch {
+          statusEl.textContent = 'None set';
+        }
+      }
+    }
+
+    function openAnvayaBrandingModal() {
+      const modal = document.getElementById('anvayaBrandModal');
+      document.getElementById('anvayaGoogleClientIdInput').value = getGoogleClientId();
+      modal.style.display = 'flex';
+      refreshAnvayaLogoPreviews();
+    }
+
+    function closeAnvayaBrandingModal() {
+      document.getElementById('anvayaBrandModal').style.display = 'none';
+    }
+
+    async function handleAnvayaLogoUpload(slot, inputEl) {
+      const file = inputEl.files && inputEl.files[0];
+      if (!file) return;
+      try {
+        await anvayaLogoStore.saveLogoFile(slot, file);
+        await refreshAnvayaLogoPreviews();
+        setSyncStatus(`${slot.toUpperCase()} LOGO SAVED`);
+      } catch (err) {
+        alert(err.message || 'Could not save logo.');
+      }
+      inputEl.value = '';
+    }
+
+    async function clearAnvayaLogo(slot) {
+      await anvayaLogoStore.clearLogo(slot);
+      await refreshAnvayaLogoPreviews();
+      setSyncStatus(`${slot.toUpperCase()} LOGO CLEARED`);
+    }
+
+    function saveAnvayaGoogleClientId() {
+      const val = document.getElementById('anvayaGoogleClientIdInput').value.trim();
+      if (val) {
+        localStorage.setItem('yantra_google_client_id', val);
+      } else {
+        localStorage.removeItem('yantra_google_client_id');
+      }
+      accessToken = null;
+      sessionStorage.removeItem('sm_gdrive_token');
+      setSyncStatus('YANTRA CLIENT ID SAVED');
+      closeAnvayaBrandingModal();
+    }
   </script>
 </body>
 </html>
