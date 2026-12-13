@@ -291,15 +291,21 @@
     .dropdown-menu {
       display: none;
       position: absolute;
-      right: 0;
+      left: 0;
+      right: auto;
       top: calc(100% + 6px);
       background: var(--canvas-bg);
       border: 1.5px solid var(--graphite-ink);
       border-radius: 4px;
-      min-width: 265px;
+      min-width: 245px;
+      max-width: calc(100vw - 24px);
       box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
-      z-index: 250;
+      z-index: 300;
       padding: 6px 0;
+    }
+    .dropdown-menu-right {
+      left: auto;
+      right: 0;
     }
 
     .dropdown.open .dropdown-menu {
@@ -405,9 +411,11 @@
     }
 
     #canvas-container {
-      width: 100vw;
-      height: 100vh;
-      position: relative;
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
       cursor: grab;
       background-image: radial-gradient(var(--stone-border) 1px, transparent 1px);
       background-size: 26px 26px;
@@ -977,6 +985,8 @@
         </div>
       </div>
 
+      <button class="btn btn-ink" onclick="openDriveDialog()" title="Open / Save Mindmaps in Google Drive Cloud Vault">☁ Cloud</button>
+
       <!-- Insert Menu -->
       <div class="dropdown" id="insertDropdown">
         <button class="btn" onclick="toggleDropdown('insertDropdown', event)">+ Insert ▾</button>
@@ -1019,7 +1029,7 @@
       <!-- Style & Multi-Canvas Popover -->
       <div class="dropdown" id="styleDropdown">
         <button class="btn" onclick="toggleDropdown('styleDropdown', event)">Style ▾</button>
-        <div class="dropdown-menu style-popover" onclick="event.stopPropagation()">
+        <div class="dropdown-menu dropdown-menu-right style-popover" onclick="event.stopPropagation()">
           <div class="popover-section">
             <span class="popover-label">Canvas Theme (7 Palettes)</span>
             <select id="paletteSelect" class="palette-select" style="width:100%; padding:6px 8px;" onchange="applyPaletteTheme(this.value, true)">
@@ -1074,7 +1084,7 @@
       <!-- Export Menu -->
       <div class="dropdown" id="exportDropdown">
         <button class="btn btn-primary" onclick="toggleDropdown('exportDropdown', event)">Export ▾</button>
-        <div class="dropdown-menu">
+        <div class="dropdown-menu dropdown-menu-right">
           <button class="dropdown-item" onclick="exportSinglePagePDF()"><span>PDF (Single-Page Map)</span><span class="ext">.pdf</span></button>
           <button class="dropdown-item" onclick="exportHighResPNG()"><span>High-Res Image</span><span class="ext">.png</span></button>
           <div class="dropdown-divider"></div>
@@ -2454,9 +2464,10 @@
       });
       if (isNode && !sel.parentId) document.getElementById('ctxReparent').style.display = 'none';
 
+      const rect = canvas.getBoundingClientRect();
       const { h } = measureItem(ctx, sel, state.selectedType);
-      const sx = sel.x * state.scale + state.panX;
-      const sy = (sel.y - h / 2) * state.scale + state.panY - 10;
+      const sx = rect.left + sel.x * state.scale + state.panX;
+      const sy = rect.top + (sel.y - h / 2) * state.scale + state.panY - 10;
       const minTop = (document.getElementById('topToolbar')?.offsetHeight || 62) + 14;
       contextBar.style.display = 'flex';
       contextBar.style.left = `${Math.min(Math.max(sx, 180), window.innerWidth - 180)}px`;
@@ -2470,22 +2481,51 @@
       setSyncStatus('TOOLBAR HIDDEN');
     }
 
+    let renderRafId = null;
+    function scheduleRender() {
+      if (renderRafId !== null) return;
+      renderRafId = requestAnimationFrame(() => {
+        renderRafId = null;
+        renderNow();
+      });
+    }
+
     function resizeCanvas() {
+      const rect = canvas.getBoundingClientRect();
+      const cssW = Math.max(1, Math.round(rect.width || window.innerWidth));
+      const cssH = Math.max(1, Math.round(rect.height || window.innerHeight));
       const dpr = window.devicePixelRatio || 1;
-      canvas.width = Math.floor(window.innerWidth * dpr);
-      canvas.height = Math.floor(window.innerHeight * dpr);
-      render();
+      const targetW = Math.round(cssW * dpr);
+      const targetH = Math.round(cssH * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      renderNow();
     }
     window.addEventListener('resize', resizeCanvas);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', resizeCanvas);
+    }
+    if (window.ResizeObserver) {
+      new ResizeObserver(resizeCanvas).observe(container);
+    }
 
     function render() {
-      const dpr = window.devicePixelRatio || 1;
-      ctx.save();
+      renderNow();
+    }
+
+    function renderNow() {
+      const rect = canvas.getBoundingClientRect();
+      const cssW = Math.max(1, rect.width || window.innerWidth);
+      const cssH = Math.max(1, rect.height || window.innerHeight);
+      const scaleX = canvas.width / cssW;
+      const scaleY = canvas.height / cssH;
+
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.restore();
 
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
       drawMapOnContext(ctx, state.panX, state.panY, state.scale, true);
       document.getElementById('zoom-readout').textContent = `${Math.round(state.scale * 100)}%`;
       updateFloatingContextBar();
@@ -3040,14 +3080,15 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
     let initialPinchDist = 0;
     let initialPinchScale = 1;
     let pinchUnlocked = false;
-    let isMultiTouchGesture = false;
+    let interactionMode = 'idle'; // 'idle' | 'node' | 'pan' | 'multitouch'
+    let activePrimaryPointerId = null;
 
-    let isPanning = false;
     let candidateItem = null;
     let candidateType = 'node';
     let dragSubtreeNodes = [];
     let isDraggingItem = false;
     let downScreenX = 0, downScreenY = 0;
+    let lastPanX = 0, lastPanY = 0;
     let offsetWorldX = 0, offsetWorldY = 0;
     let lastTapTime = 0;
     let lastTapId = null;
@@ -3068,7 +3109,7 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
     }
 
     function findItemAt(wx, wy) {
-      const hitPad = Math.max(8, 12 / state.scale);
+      const hitPad = Math.max(8, 14 / state.scale);
       const visible = state.nodes.filter(isNodeVisible);
       for (let i = visible.length - 1; i >= 0; i--) {
         const n = visible[i];
@@ -3085,47 +3126,55 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
       return null;
     }
 
-    container.addEventListener('pointerdown', (e) => {
-      if (e.target !== canvas) return;
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+      closeAllDropdowns();
 
-      // Purge stale iPad Safari pointer IDs whenever a new primary touch/pen begins
       if (e.isPrimary) {
         activePointers.clear();
-        isMultiTouchGesture = false;
         pinchUnlocked = false;
+        activePrimaryPointerId = e.pointerId;
       }
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+
+      // Two or more fingers => strictly multitouch zoom/pan, never node drag
       if (activePointers.size >= 2) {
-        isMultiTouchGesture = true;
+        interactionMode = 'multitouch';
         pinchUnlocked = false;
         candidateItem = null;
         dragSubtreeNodes = [];
         isDraggingItem = false;
-        isPanning = false;
         lastTapTime = 0;
         lastTapId = null;
         const pts = Array.from(activePointers.values());
         initialPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
         initialPinchScale = state.scale;
-        downScreenX = (pts[0].x + pts[1].x) / 2;
-        downScreenY = (pts[0].y + pts[1].y) / 2;
+        lastPanX = (pts[0].x + pts[1].x) / 2;
+        lastPanY = (pts[0].y + pts[1].y) / 2;
         return;
       }
 
       if (editingItem) closeEditor(true);
       downScreenX = e.clientX;
       downScreenY = e.clientY;
+      lastPanX = e.clientX;
+      lastPanY = e.clientY;
+
       const world = screenToWorld(e.clientX, e.clientY);
       const hitObj = findItemAt(world.x, world.y);
 
       if (state.reparentSourceId) {
         if (hitObj && hitObj.type === 'node') completeReparent(hitObj.item);
         else cancelReparentMode();
+        interactionMode = 'idle';
         return;
       }
 
       if (hitObj) {
+        // Strictly lock interaction to NODE mode — canvas will NOT pan
+        interactionMode = 'node';
         const { item, type } = hitObj;
         const now = Date.now();
 
@@ -3134,13 +3183,14 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
         state.contextBarHidden = false;
         updateFormatToolbarState();
         syncNotePanelWithSelection();
-        render();
 
         if (lastTapId === item.id && (now - lastTapTime) < 500) {
           lastTapTime = 0;
           lastTapId = null;
+          interactionMode = 'idle';
           candidateItem = null;
           isDraggingItem = false;
+          scheduleRender();
           if (type === 'sketch') openEditSketchModal(item);
           else openEditor(item);
           return;
@@ -3154,22 +3204,28 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
         isDraggingItem = false;
         offsetWorldX = world.x - item.x;
         offsetWorldY = world.y - item.y;
+        container.style.cursor = 'grabbing';
+        scheduleRender();
       } else {
+        // Strictly lock interaction to PAN mode — boxes will NOT move
+        interactionMode = 'pan';
+        candidateItem = null;
+        dragSubtreeNodes = [];
+        isDraggingItem = false;
         lastTapTime = 0;
         lastTapId = null;
         state.contextBarHidden = true;
-        isPanning = true;
         container.classList.add('dragging');
-        render();
+        scheduleRender();
       }
     });
 
-    window.addEventListener('pointermove', (e) => {
+    canvas.addEventListener('pointermove', (e) => {
       if (activePointers.has(e.pointerId)) {
         activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       }
 
-      if (activePointers.size >= 2) {
+      if (interactionMode === 'multitouch' && activePointers.size >= 2) {
         const pts = Array.from(activePointers.values());
         const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
         const midX = (pts[0].x + pts[1].x) / 2;
@@ -3181,31 +3237,33 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
           initialPinchScale = state.scale;
         }
 
+        const rect = canvas.getBoundingClientRect();
+        const relMidX = midX - rect.left;
+        const relMidY = midY - rect.top;
+
         if (pinchUnlocked) {
           const targetScale = Math.min(Math.max(initialPinchScale * (dist / initialPinchDist), 0.25), 3.0);
-          state.panX = midX - (midX - state.panX) * (targetScale / state.scale) + (midX - downScreenX);
-          state.panY = midY - (midY - state.panY) * (targetScale / state.scale) + (midY - downScreenY);
+          state.panX = relMidX - (relMidX - state.panX) * (targetScale / state.scale) + (midX - lastPanX);
+          state.panY = relMidY - (relMidY - state.panY) * (targetScale / state.scale) + (midY - lastPanY);
           state.scale = targetScale;
         } else {
-          state.panX += (midX - downScreenX);
-          state.panY += (midY - downScreenY);
+          state.panX += (midX - lastPanX);
+          state.panY += (midY - lastPanY);
         }
 
-        downScreenX = midX;
-        downScreenY = midY;
-        render();
+        lastPanX = midX;
+        lastPanY = midY;
+        scheduleRender();
         return;
       }
 
-      if (isMultiTouchGesture) return;
-
-      const dx = e.clientX - downScreenX;
-      const dy = e.clientY - downScreenY;
-
-      if (candidateItem) {
-        if (!isDraggingItem && Math.hypot(dx, dy) > 10) {
+      if (interactionMode === 'node' && candidateItem && e.pointerId === activePrimaryPointerId) {
+        const dx = e.clientX - downScreenX;
+        const dy = e.clientY - downScreenY;
+        if (!isDraggingItem && Math.hypot(dx, dy) > 5) {
           pushHistory();
           isDraggingItem = true;
+          state.contextBarHidden = true; // hide pill while dragging to prevent flicker
         }
         if (isDraggingItem) {
           const world = screenToWorld(e.clientX, e.clientY);
@@ -3222,40 +3280,58 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
             child.y += deltaY;
           });
 
-          render();
+          scheduleRender();
         }
-      } else if (isPanning) {
-        state.panX += e.clientX - downScreenX;
-        state.panY += e.clientY - downScreenY;
-        downScreenX = e.clientX;
-        downScreenY = e.clientY;
-        render();
+        return;
+      }
+
+      if (interactionMode === 'pan' && e.pointerId === activePrimaryPointerId) {
+        state.panX += e.clientX - lastPanX;
+        state.panY += e.clientY - lastPanY;
+        lastPanX = e.clientX;
+        lastPanY = e.clientY;
+        scheduleRender();
+        return;
+      }
+
+      // Hover cursor feedback when idle on desktop mouse
+      if (interactionMode === 'idle' && e.pointerType === 'mouse' && !state.reparentSourceId) {
+        const world = screenToWorld(e.clientX, e.clientY);
+        const hit = findItemAt(world.x, world.y);
+        container.style.cursor = hit ? 'pointer' : 'grab';
       }
     });
 
     function handlePointerRelease(e) {
+      try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
       activePointers.delete(e.pointerId);
-      if (e.isPrimary || activePointers.size === 0) {
+
+      if (e.pointerId === activePrimaryPointerId || activePointers.size === 0) {
         activePointers.clear();
-        if (!isMultiTouchGesture && candidateItem && !isDraggingItem) {
-          state.selectedId = candidateItem.id;
-          state.selectedType = candidateType;
-          state.contextBarHidden = false;
-          render();
+        if (interactionMode === 'node' && candidateItem) {
+          if (isDraggingItem) {
+            state.contextBarHidden = false;
+            saveState(false);
+          } else {
+            state.selectedId = candidateItem.id;
+            state.selectedType = candidateType;
+            state.contextBarHidden = false;
+          }
+          scheduleRender();
         }
-        if (isDraggingItem) saveState(false);
-        isMultiTouchGesture = false;
+        interactionMode = 'idle';
+        activePrimaryPointerId = null;
         pinchUnlocked = false;
         candidateItem = null;
         dragSubtreeNodes = [];
         isDraggingItem = false;
-        isPanning = false;
         container.classList.remove('dragging');
+        container.style.cursor = 'grab';
       }
     }
 
-    window.addEventListener('pointerup', handlePointerRelease);
-    window.addEventListener('pointercancel', handlePointerRelease);
+    canvas.addEventListener('pointerup', handlePointerRelease);
+    canvas.addEventListener('pointercancel', handlePointerRelease);
 
     container.addEventListener('wheel', (e) => {
       e.preventDefault();
@@ -3263,23 +3339,18 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
       zoomBy(factor, e.clientX, e.clientY);
     }, { passive: false });
 
-    container.addEventListener('dblclick', (e) => {
-      if (e.target !== canvas) return;
+    canvas.addEventListener('dblclick', (e) => {
       const world = screenToWorld(e.clientX, e.clientY);
       const hitObj = findItemAt(world.x, world.y);
       if (hitObj) {
         state.selectedId = hitObj.item.id;
         state.selectedType = hitObj.type;
+        interactionMode = 'idle';
+        candidateItem = null;
+        isDraggingItem = false;
         if (hitObj.type === 'sketch') openEditSketchModal(hitObj.item);
         else openEditor(hitObj.item);
       }
-    });
-
-    canvas.addEventListener('mousemove', (e) => {
-      if (isDraggingItem || isPanning || state.reparentSourceId) return;
-      const world = screenToWorld(e.clientX, e.clientY);
-      const hit = findItemAt(world.x, world.y);
-      container.style.cursor = hit ? 'pointer' : 'grab';
     });
 
     function zoomBy(factor, cx = window.innerWidth / 2, cy = window.innerHeight / 2) {
@@ -3973,7 +4044,19 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
       const target = document.getElementById(id);
       const wasOpen = target && target.classList.contains('open');
       closeAllDropdowns();
-      if (target && !wasOpen) target.classList.add('open');
+      if (target && !wasOpen) {
+        target.classList.add('open');
+        const menu = target.querySelector('.dropdown-menu');
+        if (menu) {
+          menu.style.transform = '';
+          const r = menu.getBoundingClientRect();
+          const pad = 12;
+          let shiftX = 0;
+          if (r.left < pad) shiftX = pad - r.left;
+          else if (r.right > window.innerWidth - pad) shiftX = (window.innerWidth - pad) - r.right;
+          if (shiftX !== 0) menu.style.transform = `translateX(${Math.round(shiftX)}px)`;
+        }
+      }
     }
     function selectLayoutMode(mode) {
       closeAllDropdowns();
@@ -4198,6 +4281,14 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
     updateFormatToolbarState();
     syncNotePanelWithSelection();
     resizeCanvas();
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        if (state.layoutMode && state.layoutMode !== 'manual') {
+          applyAutoLayout(state.layoutMode);
+        }
+        resizeCanvas();
+      });
+    }
   </script>
 
   <!-- Compact Yantra OAuth Settings Modal -->
