@@ -1,7 +1,7 @@
 {
   "appId": "com.sutralabs.sutramandal",
-  "appName": "Sutramandal",
-  "webDir": "www",
+  "appName": "Mandala",
+  "webDir": "dist",
   "bundledWebRuntime": false,
   "server": {
     "androidScheme": "https"
