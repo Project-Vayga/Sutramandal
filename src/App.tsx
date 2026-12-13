@@ -1662,11 +1662,17 @@ export default function App() {
   const switchWorkbookTab = useCallback(
     (tab: WorkbookTab) => {
       const s = stateRef.current;
-      // Save current tab (including its hidden stickies/sketches) before switching
-      const currentMM = serializeMMWithHidden(s, hiddenArtifactIdsRef.current);
+      const prevTabId = s.mapId;
+      const prevTabTitle = s.mapTitle;
+      if (tab.id === prevTabId) return;
+
+      // Capture outgoing tab snapshot BEFORE mutating stateRef.current (avoids React async updater race)
+      const outgoingMM = serializeMMWithHidden(s, hiddenArtifactIdsRef.current);
       setWorkbookTabs((prev) => {
         const next = prev.map((t) =>
-          t.id === s.mapId ? { ...t, title: s.mapTitle || t.title, mm: currentMM } : t
+          t.id === prevTabId
+            ? { ...t, title: prevTabTitle || t.title, mm: outgoingMM }
+            : t
         );
         try {
           localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(next));
@@ -2838,12 +2844,16 @@ export default function App() {
 
   return (
     <>
-      {/* Single-Row Clean Topbar */}
-      <header className="topbar" onClick={(e) => e.stopPropagation()}>
-        <div className="brand-cluster">
-          <MandalaSealIcon size={28} />
+      {/* Single-Row Responsive Topbar (Never clips right-edge buttons on APK / Pixel Fold) */}
+      <header
+        className="topbar"
+        style={{ gap: 8, padding: '8px 12px' }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="brand-cluster" style={{ flexShrink: 1, minWidth: 140 }}>
+          <MandalaSealIcon size={26} />
           <span className="brand-title">Mandala</span>
-          <div className="inline-title-wrap">
+          <div className="inline-title-wrap" style={{ maxWidth: 150 }}>
             <input
               type="text"
               value={s.mapTitle}
@@ -2856,7 +2866,18 @@ export default function App() {
           </div>
         </div>
 
-        <div className="toolbar-actions">
+        <div
+          className="toolbar-actions"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 5,
+            overflowX: 'auto',
+            maxWidth: '100%',
+            flexShrink: 1,
+            scrollbarWidth: 'none',
+          }}
+        >
           {/* File Menu */}
           <div className="dropdown">
             <button
@@ -2981,7 +3002,7 @@ export default function App() {
           <button
             className="btn"
             disabled={canUndoCount === 0}
-            style={{ opacity: canUndoCount === 0 ? 0.45 : 1 }}
+            style={{ opacity: canUndoCount === 0 ? 0.45 : 1, padding: '5px 8px', whiteSpace: 'nowrap' }}
             onClick={undo}
             title={canUndoCount > 0 ? `Undo [Ctrl+Z] (${canUndoCount} step${canUndoCount === 1 ? '' : 's'})` : 'Nothing to Undo'}
           >
@@ -2990,7 +3011,7 @@ export default function App() {
           <button
             className="btn"
             disabled={canRedoCount === 0}
-            style={{ opacity: canRedoCount === 0 ? 0.45 : 1 }}
+            style={{ opacity: canRedoCount === 0 ? 0.45 : 1, padding: '5px 8px', whiteSpace: 'nowrap' }}
             onClick={redo}
             title={canRedoCount > 0 ? `Redo [Ctrl+Y] (${canRedoCount} step${canRedoCount === 1 ? '' : 's'})` : 'Nothing to Redo'}
           >
@@ -3910,7 +3931,7 @@ export default function App() {
                 <input
                   ref={scanCacheFileInputRef}
                   type="file"
-                  accept=".json,.mandala-doc.json,.mandala-scan.json"
+                  accept=".json,application/json,*/*"
                   style={{ display: 'none' }}
                   onChange={(e) => {
                     const file = e.target.files?.[0];
@@ -4276,7 +4297,7 @@ export default function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".mm,.opml,.json"
+        accept=".mm,.opml,.json,application/xml,text/xml,application/json,*/*"
         style={{ display: 'none' }}
         onChange={(e) => {
           const file = e.target.files?.[0];
