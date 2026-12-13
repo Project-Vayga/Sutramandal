@@ -25,7 +25,6 @@ import { parseDocumentOffline, readDocumentFileToMarkdown } from './docImport';
 import {
   downloadFile,
   exportHighResPNG,
-  exportJSON,
   exportMarkdown,
   exportOPML,
   exportSinglePagePDF,
@@ -53,6 +52,24 @@ import type {
   VerticalAlign,
 } from './types';
 import { ensureRemoteOAuthConfig, MandalaSealIcon, yantraAuth } from './yantraClient';
+import { exportPrintWithSeparateAppendix } from './printAppendix';
+import {
+  buildSmartTreeFromMatches,
+  fetchKoshModels,
+  scanDocumentForTopics,
+  type KoshModelOption,
+  type ScannedSectionMatch,
+} from './guidedImport';
+
+interface WorkbookTab {
+  id: string;
+  title: string;
+  mm: string;
+  cloudFileId?: string | null;
+  cloudFileName?: string | null;
+}
+
+const STORAGE_KEY_WORKBOOK = 'sutramandal_workbook_tabs_v1';
 
 const STORAGE_KEY_MM = 'sutramandal_native_mm_v4';
 const STORAGE_KEY_META = 'sutramandal_meta_v4';
@@ -164,12 +181,44 @@ export default function App() {
   const [closeModalOpen, setCloseModalOpen] = useState(false);
   const [recentMaps, setRecentMaps] = useState<RecentMapEntry[]>([]);
 
-  // Document Import Modal
+  // Hidden Canvas Artifacts (Stickies & Sketches closed from view without deleting)
+  const [hiddenArtifactIds, setHiddenArtifactIds] = useState<string[]>([]);
+  const [hiddenTrayOpen, setHiddenTrayOpen] = useState(false);
+
+  // On-demand wrappable descriptive text box (closed by default)
+  const [detailPopoverNodeId, setDetailPopoverNodeId] = useState<string | null>(null);
+
+  // Multi-map Workbook Tabs (bottom tab bar)
+  const [workbookTabs, setWorkbookTabs] = useState<WorkbookTab[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_WORKBOOK);
+      if (raw) {
+        const parsed = JSON.parse(raw) as WorkbookTab[];
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    const init = stateRef.current;
+    return [{ id: init.mapId, title: init.mapTitle || 'Main Map', mm: serializeMindmapToMM(init) }];
+  });
+  const [activeTabId, setActiveTabId] = useState<string>(() => stateRef.current.mapId);
+
+  // Offline / Cloud Sync dirty indicator
+  const [isOnline, setIsOnline] = useState<boolean>(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [cloudDirty, setCloudDirty] = useState<boolean>(false);
+
+  // Guided Document Import Modal (Scan -> Confirm -> Build via Kosh + Workbook Tabs)
   const [docModalOpen, setDocModalOpen] = useState(false);
   const [docSourceText, setDocSourceText] = useState('');
   const [docFileStatus, setDocFileStatus] = useState('Supports .md, .txt, .docx, and 290+ page .pdf (Bookmark/TOC)');
-  const [docTargetMode, setDocTargetMode] = useState<'replace' | 'attach'>('replace');
+  const [docTargetMode, setDocTargetMode] = useState<'tabs' | 'replace' | 'attach'>('tabs');
   const [docAutoFold, setDocAutoFold] = useState(true);
+  const [docTopicQuery, setDocTopicQuery] = useState('');
+  const [docMatches, setDocMatches] = useState<ScannedSectionMatch[]>([]);
+  const [docStep, setDocStep] = useState<'input' | 'confirm'>('input');
+  const [koshModels, setKoshModels] = useState<KoshModelOption[]>([]);
+  const [selectedKoshModel, setSelectedKoshModel] = useState<string>('offline-deterministic');
 
   // Unified Cloud Vault Modal (Google Drive + OneDrive via YantraAuth)
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
@@ -229,8 +278,16 @@ export default function App() {
 
     ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
     const s = stateRef.current;
-    drawMapOnContext(ctx, s, s.panX, s.panY, s.scale, true);
-  }, []);
+    const hiddenSet = new Set(hiddenArtifactIds);
+    const visibleState: MindmapState = hiddenSet.size
+      ? {
+          ...s,
+          stickies: s.stickies.filter((st) => !hiddenSet.has(st.id)),
+          sketches: s.sketches.filter((sk) => !hiddenSet.has(sk.id)),
+        }
+      : s;
+    drawMapOnContext(ctx, visibleState, s.panX, s.panY, s.scale, true);
+  }, [hiddenArtifactIds]);
 
   const scheduleRender = useCallback(() => {
     if (rafRef.current !== null) return;
@@ -277,6 +334,13 @@ export default function App() {
   const persistState = useCallback(
     (statusMsg?: string) => {
       const s = stateRef.current;
+      const rootNode = s.nodes.find((n) => !n.parentId) || s.nodes[0];
+      if (rootNode && (!s.mapTitle.trim() || s.mapTitle === 'Untitled Mindmap')) {
+        const defaultName = rootNode.text.replace(/\n/g, ' ').trim();
+        if (defaultName && defaultName !== 'Central Idea') {
+          s.mapTitle = defaultName;
+        }
+      }
       try {
         const mm = serializeMindmapToMM(s);
         localStorage.setItem(STORAGE_KEY_MM, mm);
@@ -284,6 +348,23 @@ export default function App() {
           STORAGE_KEY_META,
           JSON.stringify({ mapId: s.mapId, palette: s.palette })
         );
+        setWorkbookTabs((prev) => {
+          const exists = prev.some((t) => t.id === s.mapId);
+          const next = exists
+            ? prev.map((t) =>
+                t.id === s.mapId
+                  ? { ...t, title: s.mapTitle || 'Main Map', mm, cloudFileId: s.cloudFileId, cloudFileName: s.cloudFileName }
+                  : t
+              )
+            : [...prev, { id: s.mapId, title: s.mapTitle || 'Main Map', mm, cloudFileId: s.cloudFileId, cloudFileName: s.cloudFileName }];
+          try {
+            localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+        setCloudDirty(true);
       } catch {
         // ignore storage quota issues
       }
@@ -391,9 +472,21 @@ export default function App() {
     };
   }, [authReady, offlineMode, resizeCanvas]);
 
-  // Hydrate shared OAuth config from remote JSON without hardcoding IDs
+  // Hydrate shared OAuth config & Kosh model registry + track online/offline state
   useEffect(() => {
     void ensureRemoteOAuthConfig();
+    void fetchKoshModels().then((models) => {
+      setKoshModels(models);
+      if (models.length) setSelectedKoshModel(models[0].id);
+    });
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
   }, []);
 
   // Close dropdowns on outside click
@@ -951,6 +1044,7 @@ export default function App() {
         s.cloudFileName = saved.name;
         s.cloudProvider = cloudProvider;
         persistState(`SAVED TO CLOUD: ${saved.name}`);
+        setCloudDirty(false);
         await refreshCloudFolder(cloudProvider, folderId);
       } catch (err) {
         setCloudError(err instanceof Error ? err.message : 'Could not save to cloud.');
@@ -995,8 +1089,122 @@ export default function App() {
     }
   }, [cloudFolderStack, cloudProvider, refreshCloudFolder]);
 
-  // Document Import Execution
+  // Workbook Tab Switching
+  const switchWorkbookTab = useCallback(
+    (tab: WorkbookTab) => {
+      const s = stateRef.current;
+      // Save current tab before switching
+      const currentMM = serializeMindmapToMM(s);
+      setWorkbookTabs((prev) =>
+        prev.map((t) => (t.id === s.mapId ? { ...t, title: s.mapTitle || t.title, mm: currentMM } : t))
+      );
+      const parsed = parseMMString(tab.mm, s.palette);
+      if (parsed) {
+        s.mapId = tab.id;
+        s.nodes = parsed.nodes;
+        s.stickies = parsed.stickies;
+        s.sketches = parsed.sketches;
+        s.mapTitle = parsed.mapTitle || tab.title;
+        s.mapSubtitle = parsed.mapSubtitle;
+        if (parsed.layoutMode) s.layoutMode = parsed.layoutMode;
+        const root = s.nodes.find((n) => !n.parentId) || s.nodes[0];
+        s.selectedId = root ? root.id : 'root';
+        s.selectedType = 'node';
+        s.contextBarHidden = true;
+        s.cloudFileId = tab.cloudFileId || null;
+        s.cloudFileName = tab.cloudFileName || null;
+        setActiveTabId(tab.id);
+        setDetailPopoverNodeId(null);
+        fitMapToViewport();
+      }
+    },
+    [fitMapToViewport]
+  );
+
+  const addNewWorkbookTab = useCallback(() => {
+    const s = stateRef.current;
+    const newId = `tab_${Date.now()}`;
+    const blankNodes = createDefaultNodes(s.palette);
+    const blankState: MindmapState = {
+      ...s,
+      mapId: newId,
+      mapTitle: `Map ${workbookTabs.length + 1}`,
+      nodes: blankNodes,
+      stickies: [],
+      sketches: [],
+      cloudFileId: null,
+      cloudFileName: null,
+    };
+    const mm = serializeMindmapToMM(blankState);
+    const newTab: WorkbookTab = { id: newId, title: blankState.mapTitle, mm };
+    setWorkbookTabs((prev) => {
+      const next = [...prev, newTab];
+      try {
+        localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    switchWorkbookTab(newTab);
+  }, [switchWorkbookTab, workbookTabs.length]);
+
+  const handleScanDocument = useCallback(() => {
+    if (!docSourceText.trim()) return;
+    const found = scanDocumentForTopics(docSourceText, docTopicQuery);
+    setDocMatches(found);
+    setDocStep('confirm');
+  }, [docSourceText, docTopicQuery]);
+
+  // Document Import Execution (Step 3: Build confirmed sections into Workbook Tabs or Current Map)
   const handleRunDocImport = useCallback(() => {
+    const s = stateRef.current;
+    const confirmed = docMatches.filter((m) => m.confirmed);
+    if (docStep === 'confirm' && confirmed.length > 0 && docTargetMode === 'tabs') {
+      const grouped = new Map<string, ScannedSectionMatch[]>();
+      for (const m of confirmed) {
+        const list = grouped.get(m.queryTopic) || [];
+        list.push(m);
+        grouped.set(m.queryTopic, list);
+      }
+      const ctx = canvasRef.current?.getContext('2d');
+      const createdTabs: WorkbookTab[] = [];
+      for (const [topic, items] of grouped.entries()) {
+        const nodes = buildSmartTreeFromMatches(topic, items, s.palette, docAutoFold);
+        if (ctx) applyAutoLayout(ctx, nodes, s.palette, 'radial');
+        const tabId = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const tabState: MindmapState = {
+          ...s,
+          mapId: tabId,
+          mapTitle: topic,
+          mapSubtitle: `Extracted (${nodes.length} nodes)`,
+          layoutMode: 'radial',
+          nodes,
+          stickies: [],
+          sketches: [],
+          cloudFileId: null,
+          cloudFileName: null,
+        };
+        createdTabs.push({ id: tabId, title: topic, mm: serializeMindmapToMM(tabState) });
+      }
+      if (createdTabs.length > 0) {
+        setWorkbookTabs((prev) => {
+          const next = [...prev, ...createdTabs];
+          try {
+            localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+        setDocModalOpen(false);
+        setDocStep('input');
+        switchWorkbookTab(createdTabs[0]);
+        setSyncStatus(`BUILT ${createdTabs.length} WORKBOOK TAB(S)`);
+        return;
+      }
+    }
+    // Fallback / Replace / Attach single-map import
     if (!docSourceText.trim()) return;
     const s = stateRef.current;
     const generated = parseDocumentOffline(docSourceText, s.palette, docAutoFold);
@@ -1607,14 +1815,16 @@ export default function App() {
                 <button className="dropdown-item" onClick={async () => { setOpenDropdown(null); const ctx = canvasRef.current?.getContext('2d'); if (ctx) { await exportSinglePagePDF(ctx, s); setSyncStatus('PDF EXPORTED'); } }}>
                   <span>PDF (Single-Page Map)</span><span>.pdf</span>
                 </button>
+                <button className="dropdown-item" onClick={() => { setOpenDropdown(null); const ctx = canvasRef.current?.getContext('2d'); if (ctx) { exportPrintWithSeparateAppendix(ctx, s); setSyncStatus('PRINT APPENDIX READY'); } }}>
+                  <span>Print / PDF (Separate Notes &amp; Sketches Page)</span><span>Appendix</span>
+                </button>
                 <button className="dropdown-item" onClick={async () => { setOpenDropdown(null); const ctx = canvasRef.current?.getContext('2d'); if (ctx) { await exportHighResPNG(ctx, s); setSyncStatus('PNG EXPORTED'); } }}>
                   <span>High-Res Image</span><span>.png</span>
                 </button>
                 <div className="dropdown-divider" />
-                <button className="dropdown-item" onClick={saveLocalMM}><span>FreeMind / XMind</span><span>.mm</span></button>
+                <button className="dropdown-item" onClick={saveLocalMM}><span>Standard Mindmap (Native)</span><span>.mm</span></button>
                 <button className="dropdown-item" onClick={() => { setOpenDropdown(null); exportOPML(s); setSyncStatus('.OPML EXPORTED'); }}><span>OPML 2.0 Outline</span><span>.opml</span></button>
                 <button className="dropdown-item" onClick={() => { setOpenDropdown(null); exportMarkdown(s); setSyncStatus('.MD EXPORTED'); }}><span>Markdown Hierarchy</span><span>.md</span></button>
-                <button className="dropdown-item" onClick={() => { setOpenDropdown(null); exportJSON(s); setSyncStatus('.JSON EXPORTED'); }}><span>Mandala JSON</span><span>.json</span></button>
               </div>
             )}
           </div>
@@ -1670,9 +1880,22 @@ export default function App() {
               {selectedNode?.parentId && (
                 <button className="ctx-btn" onClick={startReparent}>🔗 Link</button>
               )}
-              <button className="ctx-btn" onClick={() => { s.contextBarHidden = true; setNotePanelOpen(true); bumpUi(); }}>📝 Note</button>
+              <button className="ctx-btn" onClick={() => { s.contextBarHidden = true; setDetailPopoverNodeId(selected.id); bumpUi(); }}>📝 Details</button>
               <button className="ctx-btn" onClick={toggleFoldSelected}>Fold</button>
             </>
+          )}
+          {(s.selectedType === 'sticky' || s.selectedType === 'sketch') && (
+            <button
+              className="ctx-btn"
+              onClick={() => {
+                setHiddenArtifactIds((prev) => (prev.includes(selected.id) ? prev : [...prev, selected.id]));
+                s.contextBarHidden = true;
+                bumpUi();
+                scheduleRender();
+              }}
+            >
+              👁 Hide
+            </button>
           )}
           <button className="ctx-btn ctx-btn-danger" onClick={deleteSelected}>🗑</button>
           <button className="ctx-btn" onClick={() => { s.contextBarHidden = true; bumpUi(); scheduleRender(); }}>✕</button>
@@ -1711,6 +1934,65 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* On-Demand Wrappable Descriptive Text Box (Hidden by Default) */}
+      {detailPopoverNodeId && (() => {
+        const targetNode = s.nodes.find((n) => n.id === detailPopoverNodeId);
+        if (!targetNode) return null;
+        return (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: 'fixed',
+              right: 20,
+              top: 76,
+              width: 340,
+              maxWidth: 'calc(100vw - 32px)',
+              background: 'var(--surface-bg, #FAF8F4)',
+              border: '1px solid var(--stone-border, #D5CBB8)',
+              borderTop: `3px solid ${targetNode.accent || '#C84B31'}`,
+              borderRadius: 10,
+              boxShadow: '0 14px 36px rgba(0,0,0,0.18)',
+              padding: 14,
+              zIndex: 4200,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <strong style={{ fontSize: 14, wordBreak: 'break-word' }}>
+                {targetNode.text.replace(/\n/g, ' ')}
+              </strong>
+              <button className="ctx-btn" onClick={() => setDetailPopoverNodeId(null)}>✕</button>
+            </div>
+            <textarea
+              rows={6}
+              value={targetNode.notes || ''}
+              placeholder="Descriptive summary or context for this node (saved natively in .mm)..."
+              onChange={(e) => {
+                targetNode.notes = e.target.value;
+                persistState('DETAILS SAVED');
+                scheduleRender();
+              }}
+              style={{
+                width: '100%',
+                boxSizing: 'border-box',
+                resize: 'vertical',
+                whiteSpace: 'pre-wrap',
+                wordWrap: 'break-word',
+                padding: 8,
+                borderRadius: 6,
+                border: '1px solid var(--stone-border, #D5CBB8)',
+                background: '#FFFFFF',
+                color: '#1C1E21',
+                fontSize: 13,
+                lineHeight: 1.5,
+              }}
+            />
+          </div>
+        );
+      })()}
 
       {/* Node Notes Drawer */}
       {notePanelOpen && selectedNode && (
@@ -1831,26 +2113,87 @@ export default function App() {
                 }}
               />
             </div>
-            <div className="folder-bar">
-              <div style={{ display: 'flex', gap: 12, fontSize: 12 }}>
+            <div className="folder-bar" style={{ flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 10, fontSize: 12 }}>
+                <label><input type="radio" checked={docTargetMode === 'tabs'} onChange={() => setDocTargetMode('tabs')} /> Separate Workbook Tabs</label>
                 <label><input type="radio" checked={docTargetMode === 'replace'} onChange={() => setDocTargetMode('replace')} /> Replace Map</label>
-                <label><input type="radio" checked={docTargetMode === 'attach'} onChange={() => setDocTargetMode('attach')} /> Attach to Selected Node</label>
+                <label><input type="radio" checked={docTargetMode === 'attach'} onChange={() => setDocTargetMode('attach')} /> Attach to Node</label>
               </div>
               <label style={{ fontSize: 12 }}>
                 <input type="checkbox" checked={docAutoFold} onChange={(e) => setDocAutoFold(e.target.checked)} /> Auto-fold deep branches
               </label>
             </div>
-            <textarea
-              className="text-input"
-              rows={8}
-              value={docSourceText}
-              onChange={(e) => setDocSourceText(e.target.value)}
-              placeholder="# Topic&#10;## Branch 1&#10;- Subtopic"
-            />
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button className="btn" onClick={() => setDocModalOpen(false)}>Cancel</button>
-              <button className="btn btn-primary" onClick={handleRunDocImport}>Generate Mindmap</button>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                type="text"
+                className="text-input"
+                style={{ flex: 1, minWidth: 220 }}
+                value={docTopicQuery}
+                onChange={(e) => setDocTopicQuery(e.target.value)}
+                placeholder="Topics / sections to extract (comma-separated, e.g. Commercials, T&C, Technical)"
+              />
+              <select
+                className="palette-select"
+                style={{ maxWidth: 210 }}
+                value={selectedKoshModel}
+                onChange={(e) => setSelectedKoshModel(e.target.value)}
+              >
+                {koshModels.map((m) => (
+                  <option key={m.id} value={m.id}>{m.label}</option>
+                ))}
+              </select>
             </div>
+            {docStep === 'input' ? (
+              <>
+                <textarea
+                  className="text-input"
+                  rows={7}
+                  value={docSourceText}
+                  onChange={(e) => setDocSourceText(e.target.value)}
+                  placeholder="Paste document text or choose a .pdf / .docx / .md file above..."
+                />
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                  <button className="btn" onClick={() => setDocModalOpen(false)}>Cancel</button>
+                  <button className="btn btn-ink" onClick={handleScanDocument}>1. Scan Sections</button>
+                  <button className="btn btn-primary" onClick={handleRunDocImport}>Direct Build</button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="browser-col">
+                  <div className="browser-col-header">
+                    Confirmed Matches ({docMatches.filter((m) => m.confirmed).length} / {docMatches.length})
+                  </div>
+                  <div className="file-list" style={{ maxHeight: 220 }}>
+                    {docMatches.length === 0 ? (
+                      <div className="file-row"><span className="file-meta">No matching sections found. Try broader keywords.</span></div>
+                    ) : (
+                      docMatches.map((m) => (
+                        <label key={m.id} className="file-row" style={{ cursor: 'pointer', alignItems: 'flex-start', gap: 8 }}>
+                          <input
+                            type="checkbox"
+                            checked={m.confirmed}
+                            onChange={() =>
+                              setDocMatches((prev) =>
+                                prev.map((x) => (x.id === m.id ? { ...x, confirmed: !x.confirmed } : x))
+                              )
+                            }
+                          />
+                          <div style={{ flex: 1 }}>
+                            <strong>[{m.queryTopic}] {m.heading}</strong>
+                            <span className="file-meta" style={{ display: 'block' }}>{m.snippet}…</span>
+                          </div>
+                        </label>
+                      ))
+                    )}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                  <button className="btn" onClick={() => setDocStep('input')}>← Back</button>
+                  <button className="btn btn-primary" onClick={handleRunDocImport}>2. Build Confirmed Maps</button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -2011,6 +2354,112 @@ export default function App() {
         />
       </div>
 
+      {/* Workbook Bottom Tab Strip */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          position: 'fixed',
+          left: 14,
+          bottom: 48,
+          zIndex: 2500,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          maxWidth: 'calc(100vw - 28px)',
+          overflowX: 'auto',
+          padding: '4px 6px',
+          background: 'var(--surface-bg, #FAF8F4)',
+          border: '1px solid var(--stone-border, #D5CBB8)',
+          borderRadius: 8,
+          boxShadow: '0 4px 14px rgba(0,0,0,0.08)',
+        }}
+      >
+        {workbookTabs.map((tab) => (
+          <button
+            key={tab.id}
+            className={`btn ${tab.id === activeTabId ? 'btn-ink' : ''}`}
+            style={{ padding: '3px 10px', fontSize: 12, whiteSpace: 'nowrap' }}
+            onClick={() => switchWorkbookTab(tab)}
+          >
+            {tab.title}
+          </button>
+        ))}
+        <button
+          className="btn"
+          style={{ padding: '3px 8px', fontSize: 12 }}
+          title="Add New Workbook Tab"
+          onClick={addNewWorkbookTab}
+        >
+          + Tab
+        </button>
+        {hiddenArtifactIds.length > 0 && (
+          <button
+            className="btn btn-primary"
+            style={{ padding: '3px 8px', fontSize: 12, whiteSpace: 'nowrap' }}
+            onClick={() => setHiddenTrayOpen((o) => !o)}
+          >
+            Hidden ({hiddenArtifactIds.length})
+          </button>
+        )}
+      </div>
+
+      {/* Hidden Artifacts Restore Tray */}
+      {hiddenTrayOpen && hiddenArtifactIds.length > 0 && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: 'fixed',
+            left: 14,
+            bottom: 90,
+            zIndex: 2600,
+            width: 280,
+            background: 'var(--surface-bg, #FAF8F4)',
+            border: '1px solid var(--stone-border, #D5CBB8)',
+            borderRadius: 8,
+            padding: 10,
+            boxShadow: '0 10px 28px rgba(0,0,0,0.16)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <strong style={{ fontSize: 12 }}>Hidden Stickies &amp; Sketches</strong>
+            <button
+              className="btn"
+              style={{ padding: '2px 6px', fontSize: 11 }}
+              onClick={() => {
+                setHiddenArtifactIds([]);
+                setHiddenTrayOpen(false);
+                scheduleRender();
+              }}
+            >
+              Show All
+            </button>
+          </div>
+          {hiddenArtifactIds.map((hid) => {
+            const st = s.stickies.find((x) => x.id === hid);
+            const sk = s.sketches.find((x) => x.id === hid);
+            const label = st ? `Sticky: ${st.text.slice(0, 26)}` : sk ? `Sketch: ${sk.caption || 'Untitled'}` : hid;
+            return (
+              <div key={hid} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
+                <span>{label}</span>
+                <button
+                  className="btn"
+                  style={{ padding: '2px 6px', fontSize: 11 }}
+                  onClick={() => {
+                    setHiddenArtifactIds((prev) => prev.filter((x) => x !== hid));
+                    scheduleRender();
+                  }}
+                >
+                  Restore
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {/* Bottom Status & Zoom Bar */}
       <footer className="bottom-bar">
         <div className="control-pill">
@@ -2020,7 +2469,13 @@ export default function App() {
           <span>•</span>
           <span>{syncStatus}</span>
           <span>•</span>
-          <span>{session ? `${session.provider.toUpperCase()}: ${session.email}` : 'OFFLINE MODE'}</span>
+          <span>
+            {!isOnline
+              ? 'OFFLINE (LOCAL CACHE)'
+              : session
+                ? `${session.provider.toUpperCase()}: ${session.email}${cloudDirty ? ' • UNSYNCED' : ' • SYNCED'}`
+                : 'LOCAL ONLY'}
+          </span>
           <span>•</span>
           <a href="./privacy.html" target="_blank" rel="noreferrer" style={{ color: 'inherit', textDecoration: 'underline' }}>
             Privacy

@@ -5,6 +5,7 @@ export const REMOTE_OAUTH_CONFIG_URL =
   'https://project-yantra.github.io/yantra-sdk/oauth-config.json';
 
 export const yantraAuth = new YantraAuth({
+  remoteConfigUrl: REMOTE_OAUTH_CONFIG_URL,
   apkBridgeRedirectUri: 'https://project-vayga.github.io/Sutramandal/',
   apkCustomScheme: 'com.sutralabs.sutramandal',
 });
