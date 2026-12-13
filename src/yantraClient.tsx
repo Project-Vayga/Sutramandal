@@ -1,10 +1,26 @@
 import React from 'react';
-import { YantraAuth } from '@project-yantra/yantra-sdk';
+import { loadRemoteOAuthConfig, YantraAuth } from '@project-yantra/yantra-sdk';
+
+export const REMOTE_OAUTH_CONFIG_URL =
+  'https://project-yantra.github.io/yantra-sdk/oauth-config.json';
 
 export const yantraAuth = new YantraAuth({
   apkBridgeRedirectUri: 'https://project-vayga.github.io/Sutramandal/',
   apkCustomScheme: 'com.sutralabs.sutramandal',
 });
+
+let remoteConfigPromise: Promise<void> | null = null;
+
+export function ensureRemoteOAuthConfig(): Promise<void> {
+  if (!remoteConfigPromise) {
+    remoteConfigPromise = loadRemoteOAuthConfig(REMOTE_OAUTH_CONFIG_URL, yantraAuth).then(() => {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('yantra:oauth-config-updated'));
+      }
+    });
+  }
+  return remoteConfigPromise;
+}
 
 export const MandalaSealIcon: React.FC<{ size?: number }> = ({ size = 28 }) => (
   <svg

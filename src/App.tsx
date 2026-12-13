@@ -52,7 +52,7 @@ import type {
   TextAlign,
   VerticalAlign,
 } from './types';
-import { MandalaSealIcon, yantraAuth } from './yantraClient';
+import { ensureRemoteOAuthConfig, MandalaSealIcon, yantraAuth } from './yantraClient';
 
 const STORAGE_KEY_MM = 'sutramandal_native_mm_v4';
 const STORAGE_KEY_META = 'sutramandal_meta_v4';
@@ -390,6 +390,11 @@ export default function App() {
       ro?.disconnect();
     };
   }, [authReady, offlineMode, resizeCanvas]);
+
+  // Hydrate shared OAuth config from remote JSON without hardcoding IDs
+  useEffect(() => {
+    void ensureRemoteOAuthConfig();
+  }, []);
 
   // Close dropdowns on outside click
   useEffect(() => {
@@ -1350,7 +1355,7 @@ export default function App() {
         <AuthGatePanel
           auth={yantraAuth}
           appTitle="Mandala"
-          appSubtitle="Contemplative Spatial Thinking • Powered by Project Yantra"
+          appSubtitle="Contemplative Spatial Thinking"
           brandIcon={<MandalaSealIcon size={44} />}
           onAuthenticated={() => {
             setOfflineMode(false);
@@ -1462,8 +1467,8 @@ export default function App() {
                 <button className="dropdown-item" onClick={addChildNode}><span>Add Child Node</span><span>Tab</span></button>
                 <button className="dropdown-item" onClick={addSiblingNode}><span>Add Sibling Node</span><span>Enter</span></button>
                 <div className="dropdown-divider" />
-                <button className="dropdown-item" onClick={addFloatingSticky}><span>Floating Sticky (Yantra)</span><span>Note</span></button>
-                <button className="dropdown-item" onClick={openNewSketch}><span>Pencil Sketch (Yantra)</span><span>Draw</span></button>
+                <button className="dropdown-item" onClick={addFloatingSticky}><span>Floating Sticky Note</span><span>Note</span></button>
+                <button className="dropdown-item" onClick={openNewSketch}><span>Freehand Sketch (Pencil)</span><span>Draw</span></button>
                 <div className="dropdown-divider" />
                 <button className="dropdown-item" onClick={() => { setOpenDropdown(null); setNotePanelOpen((o) => !o); }}><span>Node Notes Drawer</span><span>Prose</span></button>
                 <button className="dropdown-item" onClick={startReparent}><span>Re-Link Node Parent</span><span>Link</span></button>

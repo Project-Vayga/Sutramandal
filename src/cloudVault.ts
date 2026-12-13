@@ -30,8 +30,8 @@ function requireToken(provider: CloudProviderId): string {
   if (!token) {
     throw new Error(
       provider === 'google-drive'
-        ? 'Google session expired. Please sign in again via Yantra.'
-        : 'Microsoft session expired. Please sign in again via Yantra.'
+        ? 'Google session expired. Please sign in again.'
+        : 'Microsoft session expired. Please sign in again.'
     );
   }
   return token;
