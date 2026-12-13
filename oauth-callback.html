@@ -3,16 +3,16 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Completing Sign-In — Sutramandal</title>
+  <title>Completing Sign-In — Mandala</title>
   <style>
-    body { font-family: system-ui, sans-serif; text-align: center; padding: 60px 20px; color: #002870; background: #FFFFFF; }
-    .btn { display: inline-block; margin-top: 20px; padding: 12px 24px; background: #FF5539; color: #FFFFFF; text-decoration: none; border-radius: 4px; font-weight: 700; }
+    body { font-family: system-ui, sans-serif; text-align: center; padding: 60px 20px; color: #1C1E21; background: #F3EFE6; }
+    .btn { display: inline-block; margin-top: 20px; padding: 12px 24px; background: #C84B31; color: #F3EFE6; text-decoration: none; border-radius: 4px; font-weight: 700; }
   </style>
 </head>
 <body>
   <h2>Google Drive Connected</h2>
-  <p id="status">Returning to Sutramandal...</p>
-  <a id="openAppBtn" class="btn" href="#">Open Sutramandal</a>
+  <p id="status">Returning to Mandala...</p>
+  <a id="openAppBtn" class="btn" href="#">Open Mandala</a>
 
   <script>
     const hash = window.location.hash || '';
@@ -29,7 +29,7 @@
     if (hash.includes('access_token=')) {
       window.location.href = targetUrl;
     } else {
-      document.getElementById('status').textContent = 'No authorization token received. Please return to Sutramandal and try again.';
+      document.getElementById('status').textContent = 'No authorization token received. Please return to Mandala and try again.';
     }
   </script>
 </body>

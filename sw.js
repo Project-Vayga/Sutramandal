@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sutramandal-offline-v9';
+const CACHE_NAME = 'mandala-offline-v10';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',

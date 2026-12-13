@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#FFFFFF" />
+  <meta name="theme-color" content="#F3EFE6" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="apple-mobile-web-app-title" content="Sutramandal" />
-  <title>Sutramandal — Spatial Mindmapping &amp; Visual Thinking</title>
-  <meta name="description" content="Sutramandal is a spatial mindmapping and visual thinking workspace that syncs standard .mm mindmaps with Google Drive." />
+  <meta name="apple-mobile-web-app-title" content="Mandala" />
+  <title>Mandala — Spatial Thinking</title>
+  <meta name="description" content="Mandala is a contemplative spatial mindmapping and visual thinking workspace that syncs standard .mm mindmaps with Google Drive." />
 
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
@@ -27,27 +27,27 @@
 
   <style>
     :root {
-      --canvas-bg: #FFFFFF;
-      --surface-bg: #F7F8FA;
-      --stone-border: #DCE1EB;
-      --graphite-ink: #002870;
-      --muted-ash: #5A657D;
+      --canvas-bg: #F3EFE6;
+      --surface-bg: #FAF8F4;
+      --stone-border: #D5CBB8;
+      --graphite-ink: #1C1E21;
+      --muted-ash: #5C4033;
 
-      --brand-navy: #002870;
-      --brand-coral: #FF5539;
-      --brand-cobalt: #1C38F5;
-      --brand-teal: #00B290;
-      --brand-amber: #FFB600;
+      --brand-navy: #1C1E21;
+      --brand-coral: #C84B31;
+      --brand-cobalt: #4A6B5D;
+      --brand-teal: #4A6B5D;
+      --brand-amber: #D49B35;
 
       --safe-top: env(safe-area-inset-top, 0px);
       --safe-bottom: env(safe-area-inset-bottom, 0px);
       --safe-left: env(safe-area-inset-left, 0px);
       --safe-right: env(safe-area-inset-right, 0px);
-      --toolbar-bottom: 76px;
+      --toolbar-bottom: 68px;
       --node-padding: 9.6px;
 
-      --font-header: 'Roboto', sans-serif;
-      --font-body: 'Roboto', sans-serif;
+      --font-header: 'EB Garamond', Georgia, serif;
+      --font-body: 'EB Garamond', Georgia, serif;
       --font-narrative: 'EB Garamond', Georgia, serif;
       --font-telemetry: 'Space Mono', monospace;
     }
@@ -866,6 +866,76 @@
       #note-panel { width: calc(100vw - 20px); right: 10px; }
       #map-title-box { max-width: 240px; padding: 6px 9px; }
     }
+
+    /* Mandala Clean Single-Row Topbar Overrides */
+    .topbar {
+      flex-wrap: nowrap;
+      min-height: 48px;
+      padding: 6px 14px;
+      gap: 10px;
+      border-radius: 8px;
+      background: color-mix(in srgb, var(--surface-bg) 94%, transparent);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+    }
+    .brand-cluster { flex-wrap: nowrap; gap: 10px; min-width: 0; }
+    .brand-title { font-size: 1.28rem; font-weight: 700; letter-spacing: 0.01em; }
+    .inline-title-wrap {
+      display: flex;
+      align-items: center;
+      border-left: 1px solid var(--stone-border);
+      padding-left: 10px;
+      min-width: 120px;
+      max-width: 260px;
+    }
+    .inline-title-wrap input {
+      font-family: var(--font-header);
+      font-size: 0.98rem;
+      font-weight: 600;
+      color: var(--graphite-ink);
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 4px;
+      padding: 3px 6px;
+      width: 100%;
+      outline: none;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    .inline-title-wrap input:hover,
+    .inline-title-wrap input:focus {
+      border-color: var(--stone-border);
+      background: var(--canvas-bg);
+    }
+    .toolbar-actions { flex-wrap: nowrap; gap: 6px; }
+    .btn { border-radius: 5px; padding: 5px 10px; font-size: 0.66rem; }
+    .dropdown-menu {
+      border-radius: 8px;
+      border: 1px solid var(--stone-border);
+      min-width: 235px;
+      padding: 6px;
+    }
+    .dropdown-item { border-radius: 5px; padding: 7px 10px; }
+    .style-popover {
+      min-width: 290px;
+      padding: 12px;
+    }
+    .popover-section { margin-bottom: 10px; }
+    .popover-section:last-child { margin-bottom: 0; }
+    .popover-label {
+      font-family: var(--font-telemetry);
+      font-size: 0.58rem;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--muted-ash);
+      margin-bottom: 6px;
+      display: block;
+    }
+    #map-title-box { display: none !important; }
+    @media (max-width: 900px) {
+      .topbar { flex-wrap: wrap; padding: 6px 10px; }
+      .inline-title-wrap { max-width: 160px; }
+    }
   </style>
 </head>
 <body>
@@ -873,139 +943,149 @@
   <!-- Top Navigation & Command Bar -->
   <header class="topbar" id="topToolbar">
     <div class="brand-cluster">
-      <svg class="yantra-logo" viewBox="0 0 100 100">
-        <circle cx="50" cy="50" r="44" fill="none" stroke="#DCE1EB" stroke-width="2.5"/>
-        <g stroke="#FF5539" stroke-width="1.8" stroke-opacity="0.65">
-          <line x1="50" y1="50" x2="22" y2="22"/><line x1="50" y1="50" x2="50" y2="22"/><line x1="50" y1="50" x2="78" y2="22"/>
-          <line x1="50" y1="50" x2="22" y2="50"/><line x1="50" y1="50" x2="78" y2="50"/>
-          <line x1="50" y1="50" x2="22" y2="78"/><line x1="50" y1="50" x2="50" y2="78"/><line x1="50" y1="50" x2="78" y2="78"/>
-        </g>
-        <rect x="22" y="22" width="56" height="56" fill="none" stroke="#002870" stroke-width="1" stroke-opacity="0.3"/>
-        <circle cx="22" cy="22" r="5" fill="#002870"/><circle cx="50" cy="22" r="5" fill="#002870"/><circle cx="78" cy="22" r="5" fill="#002870"/>
-        <circle cx="22" cy="50" r="5" fill="#002870"/><circle cx="78" cy="50" r="5" fill="#002870"/>
-        <circle cx="22" cy="78" r="5" fill="#002870"/><circle cx="50" cy="78" r="5" fill="#002870"/><circle cx="78" cy="78" r="5" fill="#002870"/>
-        <circle cx="50" cy="50" r="8" fill="#FF5539"/>
+      <svg class="yantra-logo" viewBox="0 0 100 100" aria-hidden="true">
+        <circle cx="50" cy="50" r="44" fill="none" stroke="currentColor" stroke-width="2.2" stroke-opacity="0.85"/>
+        <circle cx="50" cy="50" r="38" fill="none" stroke="currentColor" stroke-width="1" stroke-opacity="0.3" stroke-dasharray="2 4"/>
+        <rect x="24" y="24" width="52" height="52" fill="none" stroke="currentColor" stroke-width="1.8" stroke-opacity="0.78"/>
+        <rect x="24" y="24" width="52" height="52" fill="none" stroke="#C84B31" stroke-width="1.7" stroke-opacity="0.82" transform="rotate(45 50 50)"/>
+        <circle cx="50" cy="50" r="22" fill="var(--surface-bg, #FAF8F4)" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.75"/>
+        <circle cx="50" cy="50" r="11" fill="#C84B31" fill-opacity="0.18"/>
+        <circle cx="50" cy="50" r="6.5" fill="#C84B31"/>
       </svg>
       <div class="brand-lockup">
-        <span class="brand-title">Sutramandal</span>
-        <span class="brand-sub">Spatial Mindmapping &amp; Visual Thinking</span>
+        <span class="brand-title">Mandala</span>
       </div>
-      <button class="btn-save-explicit" id="btnExplicitSave" onclick="saveLocalMMExplicit()" title="Save Mindmap (.mm) Directly to Your Device [Ctrl+S]">
-        💾 Save Local (.mm)
-      </button>
+      <div class="inline-title-wrap" onpointerdown="event.stopPropagation()">
+        <input type="text" id="map-title-input" value="Untitled Mindmap" placeholder="Map title..." title="Click to rename map" />
+      </div>
     </div>
 
     <div class="toolbar-actions">
-      <button id="installBtn" class="btn">⬇ Install App</button>
+      <button id="installBtn" class="btn">⬇ Install</button>
 
-      <!-- Map Lifecycle: New, Open, Close/Switch, Import Doc, Drive Vault -->
-      <button class="btn" onclick="createNewMap()" title="Start a New Mindmap">New</button>
-      <button class="btn" onclick="document.getElementById('fileInput').click()" title="Open Local .mm / .opml / .json File">Open</button>
-      <button class="btn" onclick="openCloseMapModal()" title="Gracefully Close Current Map or Switch to Another Map">Close / Switch</button>
-      <button class="btn btn-doc" onclick="openDocImportModal()" title="Convert Markdown, DOCX, PDF, or Text into a Structured Mindmap">📄 Import Doc</button>
-      <button id="driveBtn" class="btn btn-ink" onclick="openDriveDialog()">Drive Vault (.mm)</button>
-
-      <div class="divider-v"></div>
-
-      <!-- Layout Engine Switcher: Manual Freeform + Zero-Overlap Auto-Layouts -->
-      <div class="format-group" title="Layout Mode & Auto-Reorganize">
-        <select id="layoutModeSelect" class="palette-select" onchange="onLayoutModeChange(this.value)" title="Choose Manual or Auto-Layout Geometry">
-          <option value="manual">✋ Manual Layout</option>
-          <option value="radial">⚡ Auto: Radial</option>
-          <option value="right-tree">⚡ Auto: Right Tree</option>
-          <option value="top-down">⚡ Auto: Top-Down</option>
-        </select>
-        <button class="fmt-btn" onclick="runTidyLayoutNow()" title="Reorganize & Fit Map Now">Tidy</button>
+      <!-- File Menu -->
+      <div class="dropdown" id="fileDropdown">
+        <button class="btn" onclick="toggleDropdown('fileDropdown', event)">File ▾</button>
+        <div class="dropdown-menu">
+          <button class="dropdown-item" onclick="createNewMap()"><span>New Map</span><span class="ext">New</span></button>
+          <button class="dropdown-item" onclick="document.getElementById('fileInput').click()"><span>Open Local File…</span><span class="ext">.mm / .json</span></button>
+          <button class="dropdown-item" onclick="saveLocalMMExplicit()"><span>Save Local</span><span class="ext">Ctrl+S</span></button>
+          <button class="dropdown-item" onclick="openCloseMapModal()"><span>Switch / Recent Maps</span><span class="ext">Hub</span></button>
+          <div class="dropdown-divider"></div>
+          <button class="dropdown-item" onclick="openDocImportModal()"><span>Import Document to Map…</span><span class="ext">PDF / DOCX</span></button>
+          <button class="dropdown-item" onclick="openDriveDialog()"><span>Cloud Vault (Google Drive)</span><span class="ext">.mm</span></button>
+        </div>
       </div>
 
-      <div class="divider-v"></div>
-
-      <!-- Node, Sticky & Freehand Sketch Operations -->
-      <button class="btn btn-edit" onclick="editSelectedItem()" title="Edit Selected Item [E / F2 / Double-Click]">✎ Edit</button>
-      <button class="btn" onclick="addChildNode()" title="Add Child Node [Tab]">+ Child</button>
-      <button class="btn" onclick="addSiblingNode()" title="Add Sibling Node [Enter]">+ Sibling</button>
-      <button class="btn" id="btnReparent" onclick="startReparentMode()" title="Reassign Selected Node to Another Parent Node [R]">🔗 Link</button>
-      <button class="btn" onclick="addFloatingNote()" title="Add Floating Text Note Anywhere on Canvas">+ Sticky</button>
-      <button class="btn" onclick="openNewSketchModal()" title="Draw Freehand Sketch with Apple Pencil / Stylus / Finger">✏️ Sketch</button>
-      <button class="btn" onclick="toggleCollapseSelected()" title="Collapse / Expand Branch [C]">Fold</button>
-      <button class="btn btn-note" id="btnNoteToggle" onclick="toggleNotePanel()" title="Open Node Notes Drawer">📝 Note</button>
-
-      <div class="divider-v"></div>
-
-      <!-- Typography: Size, Bold, Italic, Underline, Auto-Wrap -->
-      <div class="format-group" title="Font Size & Style">
-        <button class="fmt-btn" onclick="changeFontSize(-2)" title="Decrease Font Size">A−</button>
-        <button class="fmt-btn" onclick="changeFontSize(2)" title="Increase Font Size">A+</button>
-        <button class="fmt-btn" id="fmtBold" onclick="toggleFontFormat('bold')" title="Bold [Ctrl+B]"><b>B</b></button>
-        <button class="fmt-btn" id="fmtItalic" onclick="toggleFontFormat('italic')" title="Italic [Ctrl+I]"><i>I</i></button>
-        <button class="fmt-btn" id="fmtUnderline" onclick="toggleFontFormat('underline')" title="Underline [Ctrl+U]"><u>U</u></button>
-        <button class="fmt-btn" id="fmtWrap" onclick="toggleFontFormat('wrap')" title="Toggle Multi-Word Wrap & Fit">↵Wrap</button>
+      <!-- Insert Menu -->
+      <div class="dropdown" id="insertDropdown">
+        <button class="btn" onclick="toggleDropdown('insertDropdown', event)">+ Insert ▾</button>
+        <div class="dropdown-menu">
+          <button class="dropdown-item" onclick="addChildNode()"><span>Add Child Node</span><span class="ext">Tab</span></button>
+          <button class="dropdown-item" onclick="addSiblingNode()"><span>Add Sibling Node</span><span class="ext">Enter</span></button>
+          <div class="dropdown-divider"></div>
+          <button class="dropdown-item" onclick="addFloatingNote()"><span>Floating Sticky Note</span><span class="ext">Note</span></button>
+          <button class="dropdown-item" onclick="openNewSketchModal()"><span>Freehand Sketch (Pencil)</span><span class="ext">Draw</span></button>
+          <div class="dropdown-divider"></div>
+          <button class="dropdown-item" onclick="toggleNotePanel()"><span>Node Notes Drawer</span><span class="ext">Prose</span></button>
+          <button class="dropdown-item" onclick="startReparentMode()"><span>Re-Link Node Parent</span><span class="ext">R</span></button>
+        </div>
       </div>
 
-      <!-- Horizontal & Vertical Alignment -->
-      <div class="format-group" title="Horizontal & Vertical Alignment">
-        <button class="fmt-btn" id="alignLeft" onclick="setTextAlign('left')" title="Align Left">⇤</button>
-        <button class="fmt-btn" id="alignCenter" onclick="setTextAlign('center')" title="Align Center">⇔</button>
-        <button class="fmt-btn" id="alignRight" onclick="setTextAlign('right')" title="Align Right">⇥</button>
-        <button class="fmt-btn" id="alignJustify" onclick="setTextAlign('justify')" title="Justify Text">≡</button>
-        <button class="fmt-btn" id="valignTop" onclick="setVerticalAlign('top')" title="Vertical Align Top">⤒</button>
-        <button class="fmt-btn" id="valignMiddle" onclick="setVerticalAlign('middle')" title="Vertical Align Middle">↕</button>
-        <button class="fmt-btn" id="valignBottom" onclick="setVerticalAlign('bottom')" title="Vertical Align Bottom">⤓</button>
+      <!-- Layout Menu -->
+      <div class="dropdown" id="layoutDropdown">
+        <button class="btn" onclick="toggleDropdown('layoutDropdown', event)">Layout ▾</button>
+        <div class="dropdown-menu">
+          <button class="dropdown-item" onclick="selectLayoutMode('manual')"><span>Manual Freeform</span><span class="ext">Free</span></button>
+          <button class="dropdown-item" onclick="selectLayoutMode('radial')"><span>Auto: Radial</span><span class="ext">Balanced</span></button>
+          <button class="dropdown-item" onclick="selectLayoutMode('right-tree')"><span>Auto: Right Tree</span><span class="ext">Tree</span></button>
+          <button class="dropdown-item" onclick="selectLayoutMode('top-down')"><span>Auto: Top-Down</span><span class="ext">Org</span></button>
+          <div class="dropdown-divider"></div>
+          <button class="dropdown-item" onclick="runTidyLayoutNow()"><span>Tidy &amp; Fit to Screen</span><span class="ext">Fit</span></button>
+        </div>
       </div>
-
-      <!-- Multi-Palette Collection & 5-Color Swatches -->
-      <div class="swatch-group" id="swatchBar" title="Choose Theme Collection & Node Accent Color">
-        <select id="paletteSelect" class="palette-select" onchange="applyPaletteTheme(this.value, true)" title="Select Theme & Color Collection">
-          <option value="sutra">Sutra Canvas (Indic)</option>
-          <option value="brand">Corporate Canvas (Navy &amp; Coral)</option>
-          <option value="warm">Warm Paper</option>
-          <option value="cobalt">Slate &amp; Cobalt</option>
-          <option value="midnight">Midnight Dark</option>
-          <option value="botanical">Botanical Sage</option>
-          <option value="monochrome">Monochrome</option>
-        </select>
-        <span class="swatch" style="background:#002870" onclick="setItemColor('#002870', event)"></span>
-        <span class="swatch" style="background:#FF5539" onclick="setItemColor('#FF5539', event)"></span>
-        <span class="swatch" style="background:#1C38F5" onclick="setItemColor('#1C38F5', event)"></span>
-        <span class="swatch" style="background:#00B290" onclick="setItemColor('#00B290', event)"></span>
-        <span class="swatch" style="background:#FFB600" onclick="setItemColor('#FFB600', event)"></span>
-        <button class="fmt-btn" onclick="toggleFillMode()" id="btnFillMode" title="Toggle Outline vs Solid Fill">◐</button>
-      </div>
+      <select id="layoutModeSelect" style="display:none;" onchange="onLayoutModeChange(this.value)">
+        <option value="manual">Manual</option>
+        <option value="radial">Radial</option>
+        <option value="right-tree">Right Tree</option>
+        <option value="top-down">Top-Down</option>
+      </select>
 
       <div class="divider-v"></div>
 
       <button class="btn" onclick="undo()" title="Undo [Ctrl+Z]">↶</button>
       <button class="btn" onclick="redo()" title="Redo [Ctrl+Y]">↷</button>
 
-      <button class="btn" id="anvayaBrandBtn" onclick="openAnvayaBrandingModal()" title="Anvaya Canvas Switcher, Corporate/Client Logo Slots & Yantra Auth">🎨 Brand &amp; Auth</button>
-
-      <!-- Export & Open Standards Menu -->
-      <div class="dropdown" id="exportDropdown">
-        <button class="btn btn-primary" onclick="toggleExportMenu(event)">Export ▾</button>
-        <div class="dropdown-menu">
-          <button class="dropdown-item" onclick="exportSinglePagePDF()">
-            <span>PDF (Single-Page Full Map)</span>
-            <span class="ext">.pdf</span>
-          </button>
-          <div class="dropdown-divider"></div>
-          <button class="dropdown-item" onclick="saveLocalMMExplicit()">
-            <span>FreeMind / XMind Standard (Native)</span>
-            <span class="ext">.mm</span>
-          </button>
-          <button class="dropdown-item" onclick="exportOPML()">
-            <span>OPML 2.0 Outline</span>
-            <span class="ext">.opml</span>
-          </button>
-          <button class="dropdown-item" onclick="exportMarkdown()">
-            <span>Markdown Hierarchy + Notes</span>
-            <span class="ext">.md</span>
-          </button>
-          <button class="dropdown-item" onclick="exportJSON()">
-            <span>Sutramandal JSON</span>
-            <span class="ext">.json</span>
-          </button>
+      <!-- Style & Multi-Canvas Popover -->
+      <div class="dropdown" id="styleDropdown">
+        <button class="btn" onclick="toggleDropdown('styleDropdown', event)">Style ▾</button>
+        <div class="dropdown-menu style-popover" onclick="event.stopPropagation()">
+          <div class="popover-section">
+            <span class="popover-label">Canvas Theme (7 Palettes)</span>
+            <select id="paletteSelect" class="palette-select" style="width:100%; padding:6px 8px;" onchange="applyPaletteTheme(this.value, true)">
+              <option value="sutra">Sutra Canvas (Indic Parchment)</option>
+              <option value="warm">Warm Paper</option>
+              <option value="botanical">Botanical Sage</option>
+              <option value="brand">Corporate (Navy &amp; Coral)</option>
+              <option value="cobalt">Slate &amp; Cobalt</option>
+              <option value="midnight">Midnight Dark</option>
+              <option value="monochrome">Monochrome</option>
+            </select>
+          </div>
+          <div class="popover-section">
+            <span class="popover-label">Node Accent &amp; Fill</span>
+            <div class="swatch-group" id="swatchBar" style="width:100%; justify-content:space-between; padding:5px 8px;">
+              <div style="display:flex; gap:8px; align-items:center;">
+                <span class="swatch" style="background:#4A6B5D" onclick="setItemColor('#4A6B5D', event)"></span>
+                <span class="swatch" style="background:#C84B31" onclick="setItemColor('#C84B31', event)"></span>
+                <span class="swatch" style="background:#D49B35" onclick="setItemColor('#D49B35', event)"></span>
+                <span class="swatch" style="background:#5C4033" onclick="setItemColor('#5C4033', event)"></span>
+                <span class="swatch" style="background:#1C1E21" onclick="setItemColor('#1C1E21', event)"></span>
+              </div>
+              <button class="fmt-btn" onclick="toggleFillMode()" id="btnFillMode" title="Toggle Outline vs Solid Fill">◐ Fill</button>
+            </div>
+          </div>
+          <div class="popover-section">
+            <span class="popover-label">Typography</span>
+            <div class="format-group" style="width:100%; justify-content:space-between; padding:3px;">
+              <button class="fmt-btn" onclick="changeFontSize(-2)" title="Smaller">A−</button>
+              <button class="fmt-btn" onclick="changeFontSize(2)" title="Larger">A+</button>
+              <button class="fmt-btn" id="fmtBold" onclick="toggleFontFormat('bold')"><b>B</b></button>
+              <button class="fmt-btn" id="fmtItalic" onclick="toggleFontFormat('italic')"><i>I</i></button>
+              <button class="fmt-btn" id="fmtUnderline" onclick="toggleFontFormat('underline')"><u>U</u></button>
+              <button class="fmt-btn" id="fmtWrap" onclick="toggleFontFormat('wrap')">↵Wrap</button>
+            </div>
+          </div>
+          <div class="popover-section">
+            <span class="popover-label">Alignment</span>
+            <div class="format-group" style="width:100%; justify-content:space-between; padding:3px;">
+              <button class="fmt-btn" id="alignLeft" onclick="setTextAlign('left')" title="Left">⇤</button>
+              <button class="fmt-btn" id="alignCenter" onclick="setTextAlign('center')" title="Center">⇔</button>
+              <button class="fmt-btn" id="alignRight" onclick="setTextAlign('right')" title="Right">⇥</button>
+              <button class="fmt-btn" id="alignJustify" onclick="setTextAlign('justify')" title="Justify">≡</button>
+              <button class="fmt-btn" id="valignTop" onclick="setVerticalAlign('top')" title="Top">⤒</button>
+              <button class="fmt-btn" id="valignMiddle" onclick="setVerticalAlign('middle')" title="Middle">↕</button>
+              <button class="fmt-btn" id="valignBottom" onclick="setVerticalAlign('bottom')" title="Bottom">⤓</button>
+            </div>
+          </div>
         </div>
       </div>
+
+      <!-- Export Menu -->
+      <div class="dropdown" id="exportDropdown">
+        <button class="btn btn-primary" onclick="toggleDropdown('exportDropdown', event)">Export ▾</button>
+        <div class="dropdown-menu">
+          <button class="dropdown-item" onclick="exportSinglePagePDF()"><span>PDF (Single-Page Map)</span><span class="ext">.pdf</span></button>
+          <button class="dropdown-item" onclick="exportHighResPNG()"><span>High-Res Image</span><span class="ext">.png</span></button>
+          <div class="dropdown-divider"></div>
+          <button class="dropdown-item" onclick="saveLocalMMExplicit()"><span>FreeMind / XMind</span><span class="ext">.mm</span></button>
+          <button class="dropdown-item" onclick="exportOPML()"><span>OPML 2.0 Outline</span><span class="ext">.opml</span></button>
+          <button class="dropdown-item" onclick="exportMarkdown()"><span>Markdown Hierarchy</span><span class="ext">.md</span></button>
+          <button class="dropdown-item" onclick="exportJSON()"><span>Mandala JSON</span><span class="ext">.json</span></button>
+        </div>
+      </div>
+
+      <button class="btn" onclick="openYantraAuthModal()" title="Yantra OAuth Settings">⚙</button>
     </div>
   </header>
 
@@ -1203,7 +1283,7 @@
   <div class="modal-backdrop" id="driveModalBackdrop">
     <div class="drive-modal">
       <div class="modal-header">
-        <span class="modal-title">Google Drive — Sutramandal Vault (.mm)</span>
+        <span class="modal-title">Google Drive — Mandala Vault (.mm)</span>
         <button class="btn" onclick="closeDriveModal()">Close ✕</button>
       </div>
 
@@ -1271,8 +1351,8 @@
 
   <!-- Crawler-Readable App Identity & Purpose Block for Google OAuth Branding Verification -->
   <section aria-hidden="true" style="position:absolute; left:-9999px; width:1px; height:1px; overflow:hidden;">
-    <h1>Sutramandal</h1>
-    <p>Sutramandal is a free spatial mindmapping and visual thinking application. Users can create, edit, and organize mindmaps locally without logging in, or optionally connect Google Drive to save and sync .mm mindmap files.</p>
+    <h1>Mandala</h1>
+    <p>Mandala is a free spatial mindmapping and visual thinking application. Users can create, edit, and organize mindmaps locally without logging in, or optionally connect Google Drive to save and sync .mm mindmap files.</p>
     <a href="https://project-vayga.github.io/Sutramandal/privacy.html">Privacy Policy</a>
   </section>
 
@@ -1344,7 +1424,7 @@
       sutra: {
         name: 'SUTRA CANVAS', canvasBg: '#F3EFE6', surfaceBg: '#FAF8F4', nodeFill: '#FAF8F4', rootFill: '#4A6B5D',
         ink: '#1C1E21', ash: '#5C4033', border: '#D5CBB8', navy: '#1C1E21', coral: '#C84B31', cobalt: '#4A6B5D', teal: '#4A6B5D', amber: '#D49B35',
-        fontHeader: "'EB Garamond', Georgia, serif", fontBody: "'EB Garamond', Georgia, serif",
+        fontHeader: "'EB Garamond', Georgia, serif", fontBody: "'EB Garamond', Georgia, serif", nodeFont: '"EB Garamond", Georgia, serif',
         swatches: ['#4A6B5D', '#C84B31', '#D49B35', '#5C4033', '#1C1E21']
       },
       brand: {
@@ -1379,8 +1459,8 @@
       }
     };
 
-    let activePaletteKey = 'brand';
-    function currentPalette() { return PALETTES[activePaletteKey] || PALETTES.brand; }
+    let activePaletteKey = 'sutra';
+    function currentPalette() { return PALETTES[activePaletteKey] || PALETTES.sutra; }
 
     function normalizeNode(n, idx = 0) {
       const pal = currentPalette();
@@ -1437,10 +1517,10 @@
     }
 
     const DEFAULT_NODES = () => [
-      normalizeNode({ id: 'root', parentId: null, text: 'Central Topic', x: 0, y: 0, accent: '#002870', fillMode: 'solid', fontSize: 20, bold: true, notes: '' }, 0),
-      normalizeNode({ id: 'n1', parentId: 'root', text: 'Core Idea 1', x: 260, y: -100, accent: '#FF5539' }, 1),
-      normalizeNode({ id: 'n2', parentId: 'root', text: 'Core Idea 2', x: 260, y: 0, accent: '#00B290' }, 2),
-      normalizeNode({ id: 'n3', parentId: 'root', text: 'Core Idea 3', x: 260, y: 100, accent: '#1C38F5' }, 3)
+      normalizeNode({ id: 'root', parentId: null, text: 'Central Topic', x: 0, y: 0, accent: '#4A6B5D', fillMode: 'solid', fontSize: 21, bold: true, notes: '' }, 0),
+      normalizeNode({ id: 'n1', parentId: 'root', text: 'Core Idea 1', x: 260, y: -100, accent: '#C84B31' }, 1),
+      normalizeNode({ id: 'n2', parentId: 'root', text: 'Core Idea 2', x: 260, y: 0, accent: '#4A6B5D' }, 2),
+      normalizeNode({ id: 'n3', parentId: 'root', text: 'Core Idea 3', x: 260, y: 100, accent: '#D49B35' }, 3)
     ];
 
     let state = {
@@ -2040,7 +2120,8 @@
       const style = item.italic ? 'italic ' : '';
       const weight = item.bold ? (isRoot ? '900 ' : '700 ') : '400 ';
       const size = `${item.fontSize || (isSticky ? 14 : (isRoot ? 20 : 16))}px `;
-      const family = isSticky ? '"EB Garamond", Georgia, serif' : '"Roboto", sans-serif';
+      const pal = currentPalette();
+      const family = isSticky ? '"EB Garamond", Georgia, serif' : (pal.nodeFont || '"Roboto", sans-serif');
       return `${style}${weight}${size}${family}`;
     }
 
@@ -2165,6 +2246,7 @@
       const { w, h } = computeItemLayout(ctxTarget, sk, 'sketch');
       const rx = sk.x - w / 2;
       const ry = sk.y - h / 2;
+      sk._bounds = { x: rx, y: ry, w, h };
 
       if (isSelected) {
         ctxTarget.beginPath();
@@ -2232,6 +2314,7 @@
         const { w, h } = layout;
         const rx = sticky.x - w / 2;
         const ry = sticky.y - h / 2;
+        if (showSelection) sticky._bounds = { x: rx, y: ry, w, h };
 
         if (isSelected) {
           ctxTarget.beginPath();
@@ -2294,6 +2377,7 @@
         const { w, h } = layout;
         const rx = node.x - w / 2;
         const ry = node.y - h / 2;
+        if (showSelection) node._bounds = { x: rx, y: ry, w, h };
 
         if (isSelected || isReparentSource) {
           ctxTarget.beginPath();
@@ -2968,33 +3052,35 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
     let lastTapTime = 0;
     let lastTapId = null;
 
-    function screenToWorld(sx, sy) {
+    function screenToWorld(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      const sx = clientX - rect.left;
+      const sy = clientY - rect.top;
       return { x: (sx - state.panX) / state.scale, y: (sy - state.panY) / state.scale };
     }
 
+    function hitBounds(item, type, wx, wy, hitPad) {
+      const b = item._bounds || (() => {
+        const { w, h } = measureItem(ctx, item, type);
+        return { x: item.x - w / 2, y: item.y - h / 2, w, h };
+      })();
+      return wx >= b.x - hitPad && wx <= b.x + b.w + hitPad && wy >= b.y - hitPad && wy <= b.y + b.h + hitPad;
+    }
+
     function findItemAt(wx, wy) {
-      const hitPad = 10 / state.scale;
+      const hitPad = Math.max(8, 12 / state.scale);
       const visible = state.nodes.filter(isNodeVisible);
       for (let i = visible.length - 1; i >= 0; i--) {
         const n = visible[i];
-        const { w, h } = measureItem(ctx, n, 'node');
-        if (wx >= n.x - w / 2 - hitPad && wx <= n.x + w / 2 + hitPad && wy >= n.y - h / 2 - hitPad && wy <= n.y + h / 2 + hitPad) {
-          return { item: n, type: 'node' };
-        }
+        if (hitBounds(n, 'node', wx, wy, hitPad)) return { item: n, type: 'node' };
       }
       for (let i = state.sketches.length - 1; i >= 0; i--) {
         const sk = state.sketches[i];
-        const { w, h } = measureItem(ctx, sk, 'sketch');
-        if (wx >= sk.x - w / 2 - hitPad && wx <= sk.x + w / 2 + hitPad && wy >= sk.y - h / 2 - hitPad && wy <= sk.y + h / 2 + hitPad) {
-          return { item: sk, type: 'sketch' };
-        }
+        if (hitBounds(sk, 'sketch', wx, wy, hitPad)) return { item: sk, type: 'sketch' };
       }
       for (let i = state.stickies.length - 1; i >= 0; i--) {
         const s = state.stickies[i];
-        const { w, h } = measureItem(ctx, s, 'sticky');
-        if (wx >= s.x - w / 2 - hitPad && wx <= s.x + w / 2 + hitPad && wy >= s.y - h / 2 - hitPad && wy <= s.y + h / 2 + hitPad) {
-          return { item: s, type: 'sticky' };
-        }
+        if (hitBounds(s, 'sticky', wx, wy, hitPad)) return { item: s, type: 'sticky' };
       }
       return null;
     }
@@ -3050,9 +3136,11 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
         syncNotePanelWithSelection();
         render();
 
-        if (lastTapId === item.id && (now - lastTapTime) < 350) {
+        if (lastTapId === item.id && (now - lastTapTime) < 500) {
           lastTapTime = 0;
           lastTapId = null;
+          candidateItem = null;
+          isDraggingItem = false;
           if (type === 'sketch') openEditSketchModal(item);
           else openEditor(item);
           return;
@@ -3174,6 +3262,25 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
       const factor = e.deltaY < 0 ? 1.08 : 0.92;
       zoomBy(factor, e.clientX, e.clientY);
     }, { passive: false });
+
+    container.addEventListener('dblclick', (e) => {
+      if (e.target !== canvas) return;
+      const world = screenToWorld(e.clientX, e.clientY);
+      const hitObj = findItemAt(world.x, world.y);
+      if (hitObj) {
+        state.selectedId = hitObj.item.id;
+        state.selectedType = hitObj.type;
+        if (hitObj.type === 'sketch') openEditSketchModal(hitObj.item);
+        else openEditor(hitObj.item);
+      }
+    });
+
+    canvas.addEventListener('mousemove', (e) => {
+      if (isDraggingItem || isPanning || state.reparentSourceId) return;
+      const world = screenToWorld(e.clientX, e.clientY);
+      const hit = findItemAt(world.x, world.y);
+      container.style.cursor = hit ? 'pointer' : 'grab';
+    });
 
     function zoomBy(factor, cx = window.innerWidth / 2, cy = window.innerHeight / 2) {
       const newScale = Math.min(Math.max(state.scale * factor, 0.25), 3.0);
@@ -3298,7 +3405,8 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
       rootStyle.setProperty('--brand-amber', pal.amber);
       rootStyle.setProperty('--font-header', pal.fontHeader || "'Roboto', sans-serif");
       rootStyle.setProperty('--font-body', pal.fontBody || "'Roboto', sans-serif");
-      document.documentElement.setAttribute('data-anvaya-canvas', paletteKey === 'sutra' ? 'sutra' : 'corporate');
+      const themeMeta = document.querySelector('meta[name="theme-color"]');
+      if (themeMeta) themeMeta.setAttribute('content', pal.canvasBg);
 
       const selEl = document.getElementById('paletteSelect');
       if (selEl && selEl.value !== paletteKey) selEl.value = paletteKey;
@@ -3324,15 +3432,21 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
     }
 
     function openEditor(item) {
+      if (!item) return;
       editingItem = item;
+      candidateItem = null;
+      isDraggingItem = false;
+      isPanning = false;
       contextBar.style.display = 'none';
-      const sx = item.x * state.scale + state.panX;
-      const sy = item.y * state.scale + state.panY;
+      const rect = canvas.getBoundingClientRect();
+      const sx = rect.left + item.x * state.scale + state.panX;
+      const sy = rect.top + item.y * state.scale + state.panY;
       editorWrapper.style.display = 'flex';
       editorWrapper.style.left = `${Math.min(Math.max(sx, 150), window.innerWidth - 150)}px`;
       editorWrapper.style.top = `${Math.min(Math.max(sy, 90), window.innerHeight - 90)}px`;
-      editor.value = item.text;
-      setTimeout(() => { editor.focus(); editor.select(); }, 20);
+      editor.value = item.text || '';
+      editor.focus();
+      editor.select();
     }
 
     function closeEditor(commit = true) {
@@ -3836,8 +3950,14 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
         }
         state.driveFileId = fileId;
         state.driveFileName = fileName;
-        state.selectedId = 'root';
+        const loadedRoot = state.nodes.find(n => !n.parentId) || state.nodes[0];
+        state.selectedId = loadedRoot ? loadedRoot.id : 'root';
         state.selectedType = 'node';
+        editingItem = null;
+        candidateItem = null;
+        isDraggingItem = false;
+        isPanning = false;
+        state.contextBarHidden = false;
         saveState(false);
         fitMapToViewport();
         closeDriveModal();
@@ -3845,13 +3965,66 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
       }
     }
 
-    function toggleExportMenu(e) {
-      e.stopPropagation();
-      document.getElementById('exportDropdown').classList.toggle('open');
+    function closeAllDropdowns() {
+      document.querySelectorAll('.dropdown.open').forEach(el => el.classList.remove('open'));
+    }
+    function toggleDropdown(id, e) {
+      if (e) e.stopPropagation();
+      const target = document.getElementById(id);
+      const wasOpen = target && target.classList.contains('open');
+      closeAllDropdowns();
+      if (target && !wasOpen) target.classList.add('open');
+    }
+    function selectLayoutMode(mode) {
+      closeAllDropdowns();
+      const sel = document.getElementById('layoutModeSelect');
+      if (sel) sel.value = mode;
+      onLayoutModeChange(mode);
     }
     window.addEventListener('click', () => {
-      document.getElementById('exportDropdown').classList.remove('open');
+      closeAllDropdowns();
     });
+
+    async function exportHighResPNG() {
+      closeAllDropdowns();
+      await document.fonts.ready;
+      const pal = currentPalette();
+      const visibleNodes = state.nodes.filter(isNodeVisible);
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      visibleNodes.forEach(n => {
+        const { w, h } = measureItem(ctx, n, 'node');
+        minX = Math.min(minX, n.x - w / 2); maxX = Math.max(maxX, n.x + w / 2);
+        minY = Math.min(minY, n.y - h / 2); maxY = Math.max(maxY, n.y + h / 2);
+      });
+      const titleHeaderH = 74, margin = 80;
+      const exportWidth = Math.max((maxX - minX) + margin * 2, 860);
+      const exportHeight = Math.max((maxY - minY) + margin * 2 + titleHeaderH + 40, 560);
+      const scaleDPI = 2;
+      const offCanvas = document.createElement('canvas');
+      offCanvas.width = exportWidth * scaleDPI;
+      offCanvas.height = exportHeight * scaleDPI;
+      const offCtx = offCanvas.getContext('2d');
+      offCtx.scale(scaleDPI, scaleDPI);
+      offCtx.fillStyle = pal.canvasBg;
+      offCtx.fillRect(0, 0, exportWidth, exportHeight);
+      offCtx.fillStyle = pal.coral;
+      offCtx.fillRect(36, 28, 5, 42);
+      offCtx.font = `700 24px ${pal.nodeFont || '"EB Garamond", Georgia, serif'}`;
+      offCtx.fillStyle = pal.ink;
+      offCtx.textAlign = 'left';
+      offCtx.textBaseline = 'top';
+      offCtx.fillText(state.mapTitle || 'Untitled Mindmap', 50, 28);
+      drawMapOnContext(offCtx, -minX + margin, -minY + margin + titleHeaderH, 1, false);
+      offCtx.font = '400 11px "Space Mono", monospace';
+      offCtx.fillStyle = pal.ash;
+      offCtx.textAlign = 'right';
+      offCtx.fillText('MANDALA // SPATIAL THINKING', exportWidth - 32, exportHeight - 22);
+      const a = document.createElement('a');
+      a.href = offCanvas.toDataURL('image/png', 1.0);
+      a.download = `${getRootSlug()}-mandala.png`;
+      a.click();
+      setSyncStatus('HIGH-RES PNG EXPORTED');
+    }
 
     async function exportSinglePagePDF() {
       await document.fonts.ready;
@@ -3906,36 +4079,10 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
 
       drawMapOnContext(offCtx, -minX + margin, -minY + margin + titleHeaderH, 1, false);
 
-      // Anvaya Slice B: Stamp client-side Corporate & Client logos in top-right header
-      try {
-        const logos = await anvayaLogoStore.getAllLogos();
-        let rightCursor = exportWidth - 32;
-        const maxLogoH = 38;
-        const maxLogoW = 140;
-        for (const slotKey of ['client', 'corporate']) {
-          const asset = logos[slotKey];
-          if (!asset || !asset.dataUrl) continue;
-          const img = await new Promise((res, rej) => {
-            const el = new Image();
-            el.onload = () => res(el);
-            el.onerror = rej;
-            el.src = asset.dataUrl;
-          });
-          const ratio = Math.min(maxLogoW / img.width, maxLogoH / img.height, 1);
-          const drawW = img.width * ratio;
-          const drawH = img.height * ratio;
-          rightCursor -= drawW;
-          offCtx.drawImage(img, rightCursor, 26 + (maxLogoH - drawH) / 2, drawW, drawH);
-          rightCursor -= 18;
-        }
-      } catch (logoErr) {
-        console.warn('Anvaya logo stamp skipped:', logoErr);
-      }
-
       offCtx.font = '400 11px "Space Mono", monospace';
       offCtx.fillStyle = pal.ash;
       offCtx.textAlign = 'right';
-      offCtx.fillText('SUTRAMANDAL // SPATIAL MINDMAPPING', exportWidth - 32, exportHeight - 22);
+      offCtx.fillText('MANDALA // SPATIAL THINKING', exportWidth - 32, exportHeight - 22);
 
       const imgData = offCanvas.toDataURL('image/png', 1.0);
       const { jsPDF } = window.jspdf;
@@ -3945,7 +4092,7 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
         format: [exportWidth, exportHeight]
       });
       pdf.addImage(imgData, 'PNG', 0, 0, exportWidth, exportHeight);
-      pdf.save(`${getRootSlug()}-sutramandal.pdf`);
+      pdf.save(`${getRootSlug()}-mandala.pdf`);
       setSyncStatus('SINGLE-PAGE PDF EXPORTED');
     }
 
@@ -4012,8 +4159,14 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
           const parsedNodes = parseMMToNodes(content);
           if (parsedNodes) state.nodes = parsedNodes;
         }
-        state.selectedId = 'root';
+        const importedRoot = state.nodes.find(n => !n.parentId) || state.nodes[0];
+        state.selectedId = importedRoot ? importedRoot.id : 'root';
         state.selectedType = 'node';
+        editingItem = null;
+        candidateItem = null;
+        isDraggingItem = false;
+        isPanning = false;
+        state.contextBarHidden = false;
         state.driveFileId = null;
         state.driveFileName = file.name.endsWith('.mm') ? file.name : `${getRootSlug()}.mm`;
         saveState(false);
@@ -4040,214 +4193,47 @@ Return ONLY valid JSON without markdown code fences. Document text:\n\n${rawText
     }
 
     loadInitialLocalState();
+    applyPaletteTheme(activePaletteKey, false);
     syncToolbarClearance();
     updateFormatToolbarState();
     syncNotePanelWithSelection();
     resizeCanvas();
   </script>
 
-  <!-- Anvaya Slice B: Multi-Canvas, Client-Side Logo Slots & Yantra Auth Modal -->
-  <div id="anvayaBrandModal" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(15,23,42,0.55); align-items:center; justify-content:center; padding:16px;" onclick="if(event.target===this) closeAnvayaBrandingModal()">
-    <div style="background:var(--surface-bg,#FAF8F4); color:var(--graphite-ink,#1C1E21); border:1px solid var(--stone-border,#D5CBB8); border-radius:12px; width:100%; max-width:520px; max-height:88vh; overflow-y:auto; padding:20px; box-shadow:0 20px 50px rgba(0,0,0,0.25); font-family:var(--font-body,sans-serif);">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
-        <div>
-          <div style="font-weight:700; font-size:18px;">Anvaya Brand, Logos &amp; Auth</div>
-          <div style="font-size:12px; color:var(--muted-ash,#5A657D);">Multi-canvas isolation • Local IndexedDB logo slots • Shared Yantra OAuth</div>
-        </div>
-        <button class="btn" onclick="closeAnvayaBrandingModal()" style="padding:4px 10px;">✕</button>
+  <!-- Compact Yantra OAuth Settings Modal -->
+  <div id="yantraAuthModal" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(28,30,33,0.52); align-items:center; justify-content:center; padding:16px;" onclick="if(event.target===this) closeYantraAuthModal()">
+    <div style="background:var(--surface-bg,#FAF8F4); color:var(--graphite-ink,#1C1E21); border:1px solid var(--stone-border,#D5CBB8); border-radius:10px; width:100%; max-width:440px; padding:20px; box-shadow:0 20px 50px rgba(0,0,0,0.22); font-family:var(--font-body,serif);">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <div style="font-weight:700; font-size:18px;">Yantra Cloud Auth</div>
+        <button class="btn" onclick="closeYantraAuthModal()" style="padding:4px 10px;">✕</button>
       </div>
-
-      <div style="margin-bottom:16px; padding:12px; border:1px solid var(--stone-border,#D5CBB8); border-radius:8px; background:var(--canvas-bg,#FFFFFF);">
-        <div style="font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; margin-bottom:8px;">1. Active Canvas Identity</div>
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button class="btn" onclick="applyPaletteTheme('sutra', true)" style="flex:1; min-width:160px;">🪔 Sutra Canvas (Indic)</button>
-          <button class="btn" onclick="applyPaletteTheme('brand', true)" style="flex:1; min-width:160px;">🏢 Corporate Canvas (White)</button>
-        </div>
+      <div style="font-size:12px; color:var(--muted-ash,#5C4033); margin-bottom:10px; line-height:1.45;">
+        Shared Yantra Google OAuth Client ID (same client used across Ekam and Mandala).
       </div>
-
-      <div style="margin-bottom:16px; padding:12px; border:1px solid var(--stone-border,#D5CBB8); border-radius:8px; background:var(--canvas-bg,#FFFFFF);">
-        <div style="font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; margin-bottom:6px;">2. Deliverable Logo Slots (PDF Export)</div>
-        <div style="font-size:11px; color:var(--muted-ash,#5A657D); margin-bottom:10px;">Stored locally on your device only (zero server uploads). PNG, SVG, WebP, or JPG up to 1.5 MB.</div>
-
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px;">
-          <div>
-            <div style="font-size:13px; font-weight:600;">Corporate Logo</div>
-            <div id="anvayaLogoStatusCorporate" style="font-size:11px; color:var(--muted-ash);">None set</div>
-          </div>
-          <div style="display:flex; gap:6px; align-items:center;">
-            <img id="anvayaLogoPreviewCorporate" alt="" style="display:none; max-height:28px; max-width:90px; object-fit:contain; border:1px solid var(--stone-border); border-radius:4px; padding:2px; background:#fff;" />
-            <input type="file" id="anvayaLogoInputCorporate" accept="image/png,image/jpeg,image/svg+xml,image/webp" style="display:none;" onchange="handleAnvayaLogoUpload('corporate', this)" />
-            <button class="btn" onclick="document.getElementById('anvayaLogoInputCorporate').click()">Upload</button>
-            <button class="btn" onclick="clearAnvayaLogo('corporate')">Clear</button>
-          </div>
-        </div>
-
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
-          <div>
-            <div style="font-size:13px; font-weight:600;">Target Client Logo</div>
-            <div id="anvayaLogoStatusClient" style="font-size:11px; color:var(--muted-ash);">None set</div>
-          </div>
-          <div style="display:flex; gap:6px; align-items:center;">
-            <img id="anvayaLogoPreviewClient" alt="" style="display:none; max-height:28px; max-width:90px; object-fit:contain; border:1px solid var(--stone-border); border-radius:4px; padding:2px; background:#fff;" />
-            <input type="file" id="anvayaLogoInputClient" accept="image/png,image/jpeg,image/svg+xml,image/webp" style="display:none;" onchange="handleAnvayaLogoUpload('client', this)" />
-            <button class="btn" onclick="document.getElementById('anvayaLogoInputClient').click()">Upload</button>
-            <button class="btn" onclick="clearAnvayaLogo('client')">Clear</button>
-          </div>
-        </div>
-      </div>
-
-      <div style="padding:12px; border:1px solid var(--stone-border,#D5CBB8); border-radius:8px; background:var(--canvas-bg,#FFFFFF);">
-        <div style="font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; margin-bottom:6px;">3. Shared Yantra Google OAuth Client ID</div>
-        <div style="font-size:11px; color:var(--muted-ash,#5A657D); margin-bottom:8px;">Paste your single shared Yantra Web Client ID here so Sutramandal authenticates through the same Google Cloud OAuth client as Ekam.</div>
-        <input id="anvayaGoogleClientIdInput" type="text" placeholder="xxxx.apps.googleusercontent.com" style="width:100%; padding:8px 10px; border:1px solid var(--stone-border,#CBD5E1); border-radius:6px; font-family:'Space Mono',monospace; font-size:12px; margin-bottom:8px; user-select:text; -webkit-user-select:text;" />
-        <div style="display:flex; justify-content:flex-end; gap:8px;">
-          <button class="btn" onclick="saveAnvayaGoogleClientId()">Save Client ID</button>
-        </div>
+      <input id="yantraGoogleClientIdInput" type="text" placeholder="xxxx.apps.googleusercontent.com" style="width:100%; padding:8px 10px; border:1px solid var(--stone-border,#D5CBB8); border-radius:6px; font-family:'Space Mono',monospace; font-size:12px; margin-bottom:12px; background:var(--canvas-bg,#F3EFE6); color:var(--graphite-ink,#1C1E21); user-select:text; -webkit-user-select:text;" />
+      <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <button class="btn" onclick="closeYantraAuthModal()">Cancel</button>
+        <button class="btn btn-primary" onclick="saveYantraGoogleClientId()">Save</button>
       </div>
     </div>
   </div>
-
   <script>
-    /**************************************************************
-     * ANVAYA SLICE B: INDEXEDDB LOGO SLOT STORE & BRANDING MODAL
-     **************************************************************/
-    const anvayaLogoStore = (() => {
-      const DB_NAME = 'yantra_anvaya_logos_v1';
-      const STORE_NAME = 'logo_slots';
-      const APP_ID = 'sutramandal';
-      const MAX_BYTES = 1500000;
-      const keyFor = (slot) => `${APP_ID}::${slot}`;
-
-      function openDb() {
-        return new Promise((resolve, reject) => {
-          const req = indexedDB.open(DB_NAME, 1);
-          req.onupgradeneeded = () => {
-            if (!req.result.objectStoreNames.contains(STORE_NAME)) {
-              req.result.createObjectStore(STORE_NAME);
-            }
-          };
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => reject(req.error);
-        });
-      }
-
-      async function saveLogoFile(slot, file) {
-        if (!['image/png', 'image/jpeg', 'image/svg+xml', 'image/webp'].includes(file.type)) {
-          throw new Error('Unsupported format. Please use PNG, SVG, WebP, or JPEG.');
-        }
-        if (file.size > MAX_BYTES) {
-          throw new Error('Logo exceeds 1.5 MB limit.');
-        }
-        const dataUrl = await new Promise((res, rej) => {
-          const r = new FileReader();
-          r.onload = () => res(String(r.result));
-          r.onerror = () => rej(r.error);
-          r.readAsDataURL(file);
-        });
-        const asset = { slot, name: file.name, mimeType: file.type, dataUrl, updatedAt: new Date().toISOString() };
-        const db = await openDb();
-        await new Promise((res, rej) => {
-          const tx = db.transaction(STORE_NAME, 'readwrite');
-          tx.objectStore(STORE_NAME).put(asset, keyFor(slot));
-          tx.oncomplete = () => res();
-          tx.onerror = () => rej(tx.error);
-        });
-        return asset;
-      }
-
-      async function getLogo(slot) {
-        const db = await openDb();
-        return new Promise((res, rej) => {
-          const tx = db.transaction(STORE_NAME, 'readonly');
-          const req = tx.objectStore(STORE_NAME).get(keyFor(slot));
-          req.onsuccess = () => res(req.result || null);
-          req.onerror = () => rej(req.error);
-        });
-      }
-
-      async function getAllLogos() {
-        const [corporate, client] = await Promise.all([getLogo('corporate'), getLogo('client')]);
-        const out = {};
-        if (corporate) out.corporate = corporate;
-        if (client) out.client = client;
-        return out;
-      }
-
-      async function clearLogo(slot) {
-        const db = await openDb();
-        await new Promise((res, rej) => {
-          const tx = db.transaction(STORE_NAME, 'readwrite');
-          tx.objectStore(STORE_NAME).delete(keyFor(slot));
-          tx.oncomplete = () => res();
-          tx.onerror = () => rej(tx.error);
-        });
-      }
-
-      return { saveLogoFile, getLogo, getAllLogos, clearLogo };
-    })();
-
-    async function refreshAnvayaLogoPreviews() {
-      for (const slot of ['corporate', 'client']) {
-        const cap = slot.charAt(0).toUpperCase() + slot.slice(1);
-        const statusEl = document.getElementById('anvayaLogoStatus' + cap);
-        const imgEl = document.getElementById('anvayaLogoPreview' + cap);
-        try {
-          const asset = await anvayaLogoStore.getLogo(slot);
-          if (asset && asset.dataUrl) {
-            statusEl.textContent = asset.name;
-            imgEl.src = asset.dataUrl;
-            imgEl.style.display = 'inline-block';
-          } else {
-            statusEl.textContent = 'None set';
-            imgEl.style.display = 'none';
-          }
-        } catch {
-          statusEl.textContent = 'None set';
-        }
-      }
+    function openYantraAuthModal() {
+      closeAllDropdowns();
+      document.getElementById('yantraGoogleClientIdInput').value = getGoogleClientId();
+      document.getElementById('yantraAuthModal').style.display = 'flex';
     }
-
-    function openAnvayaBrandingModal() {
-      const modal = document.getElementById('anvayaBrandModal');
-      document.getElementById('anvayaGoogleClientIdInput').value = getGoogleClientId();
-      modal.style.display = 'flex';
-      refreshAnvayaLogoPreviews();
+    function closeYantraAuthModal() {
+      document.getElementById('yantraAuthModal').style.display = 'none';
     }
-
-    function closeAnvayaBrandingModal() {
-      document.getElementById('anvayaBrandModal').style.display = 'none';
-    }
-
-    async function handleAnvayaLogoUpload(slot, inputEl) {
-      const file = inputEl.files && inputEl.files[0];
-      if (!file) return;
-      try {
-        await anvayaLogoStore.saveLogoFile(slot, file);
-        await refreshAnvayaLogoPreviews();
-        setSyncStatus(`${slot.toUpperCase()} LOGO SAVED`);
-      } catch (err) {
-        alert(err.message || 'Could not save logo.');
-      }
-      inputEl.value = '';
-    }
-
-    async function clearAnvayaLogo(slot) {
-      await anvayaLogoStore.clearLogo(slot);
-      await refreshAnvayaLogoPreviews();
-      setSyncStatus(`${slot.toUpperCase()} LOGO CLEARED`);
-    }
-
-    function saveAnvayaGoogleClientId() {
-      const val = document.getElementById('anvayaGoogleClientIdInput').value.trim();
-      if (val) {
-        localStorage.setItem('yantra_google_client_id', val);
-      } else {
-        localStorage.removeItem('yantra_google_client_id');
-      }
+    function saveYantraGoogleClientId() {
+      const val = document.getElementById('yantraGoogleClientIdInput').value.trim();
+      if (val) localStorage.setItem('yantra_google_client_id', val);
+      else localStorage.removeItem('yantra_google_client_id');
       accessToken = null;
       sessionStorage.removeItem('sm_gdrive_token');
       setSyncStatus('YANTRA CLIENT ID SAVED');
-      closeAnvayaBrandingModal();
+      closeYantraAuthModal();
     }
   </script>
 </body>
