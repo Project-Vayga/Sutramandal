@@ -53,9 +53,9 @@ import type {
 } from './types';
 import {
   ensureRemoteOAuthConfig,
-  getMandalaRunnableModels,
-  loadMandalaStageAssignments,
+  getMandalaVaultSummary,
   MandalaSealIcon,
+  resolveMandalaStageModel,
   yantraAuth,
   yantraVault,
 } from './yantraClient';
@@ -65,6 +65,7 @@ import {
   aiBuildSmartTree,
   aiScanDocumentForTopics,
   type ScannedSectionMatch,
+  type TreeDensity,
 } from './guidedImport';
 
 function serializeMMWithHidden(state: MindmapState, hiddenIds: string[]): string {
@@ -233,8 +234,16 @@ export default function App() {
     setHiddenArtifactIds(next);
   }, []);
 
-  // On-demand wrappable descriptive text box (closed by default)
+  // On-demand wrappable descriptive text box (draggable, auto-dismissed on modals/Escape/canvas click)
   const [detailPopoverNodeId, setDetailPopoverNodeId] = useState<string | null>(null);
+  const [detailPopoverPos, setDetailPopoverPos] = useState<{ x: number; y: number }>(() => ({
+    x: typeof window !== 'undefined' ? Math.max(20, window.innerWidth - 380) : 420,
+    y: 78,
+  }));
+  const detailDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+
+  // Branch Color Cascade toggle (ON by default so coloring a node colors its entire branch)
+  const [cascadeColorToChildren, setCascadeColorToChildren] = useState<boolean>(true);
 
   // Multi-map Workbook Tabs (bottom tab bar)
   const [workbookTabs, setWorkbookTabs] = useState<WorkbookTab[]>(() => {
@@ -265,9 +274,11 @@ export default function App() {
   const [docTopicQuery, setDocTopicQuery] = useState('');
   const [docMatches, setDocMatches] = useState<ScannedSectionMatch[]>([]);
   const [docStep, setDocStep] = useState<'input' | 'confirm'>('input');
-  const [selectedScanModel, setSelectedScanModel] = useState<string>('');
+  const [docMaxBuckets, setDocMaxBuckets] = useState<number>(2);
+  const [docTreeDensity, setDocTreeDensity] = useState<TreeDensity>('compact');
   const [docBusy, setDocBusy] = useState<string | null>(null);
   const [docAiError, setDocAiError] = useState<string | null>(null);
+  const importAbortRef = useRef<AbortController | null>(null);
 
   // Yantra SDK Key Vault & Kosh Model Registry State (Exact Saar Pattern)
   const [vaultTick, setVaultTick] = useState<number>(0);
@@ -289,6 +300,7 @@ export default function App() {
   const activePrimaryPointerRef = useRef<number | null>(null);
   const candidateRef = useRef<{ item: MindmapNode | YantraStickyNote | YantraSketchCard; type: SelectedItemType } | null>(null);
   const dragSubtreeRef = useRef<MindmapNode[]>([]);
+  const dragDropTargetIdRef = useRef<string | null>(null);
   const isDraggingRef = useRef(false);
   const downScreenRef = useRef({ x: 0, y: 0 });
   const lastPanRef = useRef({ x: 0, y: 0 });
@@ -340,6 +352,64 @@ export default function App() {
         }
       : s;
     drawMapOnContext(ctx, visibleState, s.panX, s.panY, s.scale, true);
+
+    // Drag-to-Reparent visual cue: dashed accent halo + connector + "Drop to make child" pill
+    const dropTargetId = dragDropTargetIdRef.current;
+    const dragged = candidateRef.current;
+    if (isDraggingRef.current && dropTargetId && dragged && dragged.type === 'node') {
+      const targetNode = s.nodes.find((n) => n.id === dropTargetId);
+      if (targetNode) {
+        const tb = targetNode._bounds || (() => {
+          const { w, h } = computeNodeLayout(ctx, targetNode, s.palette);
+          return { x: targetNode.x - w / 2, y: targetNode.y - h / 2, w, h };
+        })();
+        const tx = targetNode.x * s.scale + s.panX;
+        const ty = targetNode.y * s.scale + s.panY;
+        const dx = dragged.item.x * s.scale + s.panX;
+        const dy = dragged.item.y * s.scale + s.panY;
+        const rx = tb.x * s.scale + s.panX - 6;
+        const ry = tb.y * s.scale + s.panY - 6;
+        const rw = tb.w * s.scale + 12;
+        const rh = tb.h * s.scale + 12;
+
+        ctx.save();
+        // Preview dashed link line
+        ctx.beginPath();
+        ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = '#C84B31';
+        ctx.lineWidth = 2.5;
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(dx, dy);
+        ctx.stroke();
+
+        // Target highlight frame
+        ctx.fillStyle = 'rgba(200, 75, 49, 0.12)';
+        ctx.strokeStyle = '#C84B31';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.roundRect(rx, ry, rw, rh, 12);
+        ctx.fill();
+        ctx.stroke();
+
+        // "Drop to make child" pill badge above target
+        ctx.setLineDash([]);
+        const badgeText = 'Drop to make child';
+        ctx.font = '600 11px sans-serif';
+        const bw = ctx.measureText(badgeText).width + 16;
+        const bh = 22;
+        const bx = tx - bw / 2;
+        const by = ry - bh - 6;
+        ctx.fillStyle = '#C84B31';
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, 6);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(badgeText, tx, by + bh / 2);
+        ctx.restore();
+      }
+    }
   }, [hiddenArtifactIds]);
 
   const scheduleRender = useCallback(() => {
@@ -541,6 +611,13 @@ export default function App() {
     };
   }, []);
 
+  // Auto-dismiss Details box whenever any modal opens so it never floats over dialogs
+  useEffect(() => {
+    if (docModalOpen || cloudModalOpen || closeModalOpen || keyVaultModalOpen || sketchModal.open) {
+      setDetailPopoverNodeId(null);
+    }
+  }, [docModalOpen, cloudModalOpen, closeModalOpen, keyVaultModalOpen, sketchModal.open]);
+
   // Close dropdowns on outside click
   useEffect(() => {
     const close = () => setOpenDropdown(null);
@@ -725,6 +802,7 @@ export default function App() {
         x: parent.x + 250,
         y: parent.y + siblings.length * 72 - 36,
         accent: parent.parentId ? parent.accent : pal.swatches[siblings.length % pal.swatches.length],
+        fillMode: parent.parentId ? parent.fillMode : 'outline',
         collapsed: false,
       },
       s.nodes.length,
@@ -942,6 +1020,73 @@ export default function App() {
     },
     [getSelectedItem, persistState, pushHistory, scheduleRender]
   );
+
+  const applyColorToSelected = useCallback(
+    (hex: string) => {
+      const s = stateRef.current;
+      const sel = getSelectedItem();
+      if (!sel || s.selectedType === 'sketch') return;
+      pushHistory();
+      (sel as MindmapNode | YantraStickyNote).accent = hex;
+      if (s.selectedType === 'node' && cascadeColorToChildren) {
+        const descendants = getDescendantNodes(s.nodes, sel.id);
+        for (const desc of descendants) {
+          desc.accent = hex;
+        }
+      }
+      persistState(
+        s.selectedType === 'node' && cascadeColorToChildren
+          ? 'BRANCH COLOR APPLIED'
+          : 'NODE COLOR APPLIED'
+      );
+      scheduleRender();
+    },
+    [cascadeColorToChildren, getSelectedItem, persistState, pushHistory, scheduleRender]
+  );
+
+  const setFillModeForSelected = useCallback(
+    (mode: 'outline' | 'solid') => {
+      const s = stateRef.current;
+      const sel = getSelectedItem();
+      if (!sel || s.selectedType !== 'node') return;
+      pushHistory();
+      const node = sel as MindmapNode;
+      node.fillMode = mode;
+      if (cascadeColorToChildren) {
+        for (const desc of getDescendantNodes(s.nodes, node.id)) {
+          desc.fillMode = mode;
+        }
+      }
+      persistState(mode === 'solid' ? 'FILL: SOLID' : 'FILL: OUTLINE');
+      scheduleRender();
+    },
+    [cascadeColorToChildren, getSelectedItem, persistState, pushHistory, scheduleRender]
+  );
+
+  const harmonizeBranchStyle = useCallback(() => {
+    const s = stateRef.current;
+    const sel = getSelectedItem();
+    if (!sel || s.selectedType !== 'node') return;
+    const parent = sel as MindmapNode;
+    const descendants = getDescendantNodes(s.nodes, parent.id);
+    if (!descendants.length) {
+      setSyncStatus('NO CHILDREN UNDER NODE');
+      return;
+    }
+    pushHistory();
+    for (const desc of descendants) {
+      desc.accent = parent.accent;
+      desc.fillMode = parent.fillMode;
+      desc.fontSize = parent.fontSize;
+      desc.bold = parent.bold;
+      desc.italic = parent.italic;
+      desc.underline = parent.underline;
+      desc.textAlign = parent.textAlign;
+      desc.verticalAlign = parent.verticalAlign;
+    }
+    persistState(`UNIFIED ${descendants.length} CHILD NODE(S)`);
+    scheduleRender();
+  }, [getSelectedItem, persistState, pushHistory, scheduleRender]);
 
   const saveLocalMM = useCallback(() => {
     setOpenDropdown(null);
@@ -1273,7 +1418,20 @@ export default function App() {
     switchWorkbookTab(newTab);
   }, [switchWorkbookTab, workbookTabs.length]);
 
+  const handleStopImport = useCallback(() => {
+    if (importAbortRef.current) {
+      importAbortRef.current.abort();
+      importAbortRef.current = null;
+    }
+    setDocBusy(null);
+    setDocAiError('Stopped by user.');
+  }, []);
+
   const closeDocModal = useCallback(() => {
+    if (importAbortRef.current) {
+      importAbortRef.current.abort();
+      importAbortRef.current = null;
+    }
     setDocModalOpen(false);
     setDocSourceText('');
     setDocTopicQuery('');
@@ -1284,7 +1442,7 @@ export default function App() {
     setDocFileStatus('Supports .md, .txt, .docx, and 200+ page .pdf (Full Document)');
   }, []);
 
-  // Pass 1: Online-Only AI Semantic Scan via Yantra SDK VaultManager + Kosh
+  // Pass 1: Online-Only AI Semantic Scan via Tool-Level Saved Process Model
   const handleScanDocument = useCallback(async () => {
     setDocAiError(null);
     if (!isOnline) {
@@ -1295,21 +1453,27 @@ export default function App() {
       setDocAiError('Upload a document or paste text first.');
       return;
     }
-    const runnable = getMandalaRunnableModels();
-    const assigned = loadMandalaStageAssignments();
-    const scanModelId = selectedScanModel || assigned.scan?.modelId || runnable[0]?.model.id || '';
-    if (!scanModelId) {
+    const scanModel = resolveMandalaStageModel('scan');
+    if (!scanModel) {
       setKeyVaultModalOpen(true);
-      setDocAiError('No runnable Kosh model available. Unlock your Key Vault and enable a keyed model in Kosh.');
+      setDocAiError('No runnable Kosh model configured. Unlock your Key Vault and assign models in 🔑 Keys & AI.');
       return;
     }
-    setDocBusy('Starting AI semantic scan…');
+
+    const controller = new AbortController();
+    importAbortRef.current = controller;
+    const effectiveBuckets = docTargetMode === 'tabs' ? docMaxBuckets : 1;
+    setDocBusy(`Starting AI semantic scan with ${scanModel.model.label || scanModel.model.id}…`);
     try {
       const found = await aiScanDocumentForTopics(
         docSourceText,
         docTopicQuery,
-        scanModelId,
-        (msg) => setDocBusy(msg)
+        scanModel.model.id,
+        {
+          maxBuckets: effectiveBuckets,
+          signal: controller.signal,
+          onProgress: (msg) => setDocBusy(msg),
+        }
       );
       setDocMatches(found);
       setDocStep('confirm');
@@ -1319,24 +1483,22 @@ export default function App() {
     } catch (err) {
       setDocAiError(err instanceof Error ? err.message : 'AI scan failed.');
     } finally {
+      if (importAbortRef.current === controller) importAbortRef.current = null;
       setDocBusy(null);
     }
-  }, [docSourceText, docTopicQuery, isOnline, selectedScanModel]);
+  }, [docMaxBuckets, docSourceText, docTargetMode, docTopicQuery, isOnline]);
 
-  // Pass 2: Online-Only AI Content Tree -> Smart Mindmap (with Summarized Descriptions & Page References)
+  // Pass 2: Online-Only AI Content Tree -> Smart Mindmap (Fewer Maps & Compact/Balanced/Detailed Nodes)
   const handleRunDocImport = useCallback(async () => {
     setDocAiError(null);
     if (!isOnline) {
       setDocAiError('Internet connection required for the AI model to analyze documents.');
       return;
     }
-    const runnable = getMandalaRunnableModels();
-    const assigned = loadMandalaStageAssignments();
-    const synthModelId =
-      assigned.synthesize?.modelId || selectedScanModel || assigned.scan?.modelId || runnable[0]?.model.id || '';
-    if (!synthModelId) {
+    const synthModel = resolveMandalaStageModel('synthesize') || resolveMandalaStageModel('scan');
+    if (!synthModel) {
       setKeyVaultModalOpen(true);
-      setDocAiError('No runnable Kosh model available. Unlock your Key Vault and assign a model in Process Allocation.');
+      setDocAiError('No runnable Kosh model configured. Unlock your Key Vault and assign models in 🔑 Keys & AI.');
       return;
     }
     const confirmed = docMatches.filter((m) => m.confirmed);
@@ -1347,7 +1509,9 @@ export default function App() {
 
     const s = stateRef.current;
     const ctx = canvasRef.current?.getContext('2d');
-    setDocBusy('AI synthesizing conceptual content tree…');
+    const controller = new AbortController();
+    importAbortRef.current = controller;
+    setDocBusy(`AI synthesizing mindmap with ${synthModel.model.label || synthModel.model.id}…`);
 
     try {
       if (docTargetMode === 'tabs') {
@@ -1360,14 +1524,19 @@ export default function App() {
         const createdTabs: WorkbookTab[] = [];
         let tabIdx = 0;
         for (const [topic, items] of grouped.entries()) {
+          if (controller.signal.aborted) throw new Error('Stopped by user.');
           tabIdx += 1;
           setDocBusy(`AI building map ${tabIdx} of ${grouped.size}: "${topic}"…`);
           const nodes = await aiBuildSmartTree(
             topic,
             items,
-            synthModelId,
+            synthModel.model.id,
             s.palette,
-            docAutoFold
+            {
+              density: docTreeDensity,
+              autoFold: docAutoFold,
+              signal: controller.signal,
+            }
           );
           if (ctx) applyAutoLayout(ctx, nodes, s.palette, 'radial');
           const tabId = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -1411,9 +1580,13 @@ export default function App() {
       const generated = await aiBuildSmartTree(
         rootTopic,
         confirmed,
-        synthModelId,
+        synthModel.model.id,
         s.palette,
-        docAutoFold
+        {
+          density: docTreeDensity,
+          autoFold: docAutoFold,
+          signal: controller.signal,
+        }
       );
       pushHistory();
       if (docTargetMode === 'attach' && s.selectedType === 'node' && s.selectedId) {
@@ -1448,6 +1621,7 @@ export default function App() {
     } catch (err) {
       setDocAiError(err instanceof Error ? err.message : 'AI map generation failed.');
     } finally {
+      if (importAbortRef.current === controller) importAbortRef.current = null;
       setDocBusy(null);
     }
   }, [
@@ -1457,11 +1631,11 @@ export default function App() {
     docMatches,
     docTargetMode,
     docTopicQuery,
+    docTreeDensity,
     fitMapToViewport,
     isOnline,
     persistState,
     pushHistory,
-    selectedScanModel,
     switchWorkbookTab,
     updateHiddenArtifacts,
   ]);
@@ -1585,6 +1759,7 @@ export default function App() {
       isDraggingRef.current = false;
       tapRef.current = { time: 0, id: null };
       s.contextBarHidden = true;
+      setDetailPopoverNodeId(null);
       bumpUi();
       scheduleRender();
     }
@@ -1654,6 +1829,41 @@ export default function App() {
           child.x += deltaX;
           child.y += deltaY;
         }
+        // Drag-to-Reparent detection (skip central root and own descendants)
+        if (candidateRef.current.type === 'node') {
+          const draggedNode = item as MindmapNode;
+          if (draggedNode.parentId) {
+            const ctx = canvasRef.current?.getContext('2d');
+            let foundTarget: string | null = null;
+            if (ctx) {
+              const pad = Math.max(10, 16 / s.scale);
+              const visibleNodes = s.nodes.filter((n) => isNodeVisible(s.nodes, n));
+              for (let i = visibleNodes.length - 1; i >= 0; i--) {
+                const n = visibleNodes[i];
+                if (n.id === draggedNode.id || n.id === draggedNode.parentId) continue;
+                if (isDescendantOf(s.nodes, n.id, draggedNode.id)) continue;
+                const b = n._bounds || (() => {
+                  const { w, h } = computeNodeLayout(ctx, n, s.palette);
+                  return { x: n.x - w / 2, y: n.y - h / 2, w, h };
+                })();
+                if (
+                  world.x >= b.x - pad &&
+                  world.x <= b.x + b.w + pad &&
+                  world.y >= b.y - pad &&
+                  world.y <= b.y + b.h + pad
+                ) {
+                  foundTarget = n.id;
+                  break;
+                }
+              }
+            }
+            dragDropTargetIdRef.current = foundTarget;
+          } else {
+            dragDropTargetIdRef.current = null;
+          }
+        } else {
+          dragDropTargetIdRef.current = null;
+        }
         scheduleRender();
       }
       return;
@@ -1685,8 +1895,39 @@ export default function App() {
     if (e.pointerId === activePrimaryPointerRef.current || activePointersRef.current.size === 0) {
       activePointersRef.current.clear();
       if (interactionModeRef.current === 'node' && candidateRef.current && isDraggingRef.current) {
-        persistState();
+        const dropTargetId = dragDropTargetIdRef.current;
+        if (dropTargetId && candidateRef.current.type === 'node') {
+          const s = stateRef.current;
+          const draggedNode = candidateRef.current.item as MindmapNode;
+          const targetNode = s.nodes.find((n) => n.id === dropTargetId);
+          if (
+            targetNode &&
+            draggedNode.parentId &&
+            targetNode.id !== draggedNode.id &&
+            !isDescendantOf(s.nodes, targetNode.id, draggedNode.id)
+          ) {
+            draggedNode.parentId = targetNode.id;
+            targetNode.collapsed = false;
+            // Inherit receiver branch accent color cleanly to avoid random colors after reparenting
+            if (targetNode.parentId) {
+              draggedNode.accent = targetNode.accent;
+              for (const desc of getDescendantNodes(s.nodes, draggedNode.id)) {
+                desc.accent = targetNode.accent;
+              }
+            }
+            const ctx = canvasRef.current?.getContext('2d');
+            if (ctx && s.layoutMode !== 'manual') {
+              applyAutoLayout(ctx, s.nodes, s.palette, s.layoutMode);
+            }
+            persistState(`MOVED UNDER: ${targetNode.text.replace(/\n/g, ' ').slice(0, 20)}`);
+          } else {
+            persistState();
+          }
+        } else {
+          persistState();
+        }
       }
+      dragDropTargetIdRef.current = null;
       interactionModeRef.current = 'idle';
       activePrimaryPointerRef.current = null;
       longPressTriggeredRef.current = false;
@@ -1757,6 +1998,7 @@ export default function App() {
       else if (e.key === 'Escape') {
         stateRef.current.reparentSourceId = null;
         stateRef.current.contextBarHidden = true;
+        setDetailPopoverNodeId(null);
         bumpUi();
         scheduleRender();
       }
@@ -1808,9 +2050,10 @@ export default function App() {
   const selected = getSelectedItem();
   const session = yantraAuth.getSession();
   const activeCloudProv = getActiveCloudProvider();
-  const runnableModels = getMandalaRunnableModels();
-  const stageAssignments = loadMandalaStageAssignments();
-  const vaultUnlocked = runnableModels.length > 0;
+  const vaultSummary = getMandalaVaultSummary();
+  const resolvedScanModel = resolveMandalaStageModel('scan');
+  const resolvedSynthModel = resolveMandalaStageModel('synthesize');
+  const vaultReady = vaultSummary.runnableCount > 0;
   void vaultTick;
 
   // Compute Floating Context Bar Position (only when revealed via long-press or right-click)
@@ -1892,10 +2135,14 @@ export default function App() {
           </button>
           <button
             className="btn"
-            title={vaultUnlocked ? `Key Vault & Kosh Ready (${runnableModels.length} models)` : 'Open Key Vault & Kosh Models'}
+            title={
+              vaultSummary.isUnlocked
+                ? `Vault Unlocked: ${vaultSummary.vaultName} (${vaultSummary.runnableCount} models)`
+                : 'Configure Key Vault, Kosh Models & Process Allocation'
+            }
             onClick={() => setKeyVaultModalOpen(true)}
           >
-            {vaultUnlocked ? `🔓 Keys (${runnableModels.length})` : '🔑 Keys'}
+            {vaultSummary.isUnlocked ? `🔓 Keys & AI (${vaultSummary.runnableCount})` : '🔑 Keys & AI'}
           </button>
 
           {/* Insert Menu */}
@@ -1971,32 +2218,70 @@ export default function App() {
                 </div>
 
                 <div className="popover-section">
-                  <span className="popover-label">Accent &amp; Fill</span>
-                  <div className="swatch-group">
-                    <div style={{ display: 'flex', gap: 8 }}>
+                  <span className="popover-label">Branch Color &amp; Fill</span>
+                  <div className="swatch-group" style={{ flexWrap: 'wrap', gap: 8 }}>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
                       {pal.swatches.map((hex) => (
                         <span
                           key={hex}
                           className="swatch"
                           style={{ background: hex }}
-                          onClick={() => updateSelectedStyle((item) => { item.accent = hex; })}
+                          title={`Apply ${hex}`}
+                          onClick={() => applyColorToSelected(hex)}
                         />
                       ))}
+                      <label
+                        title="Custom color picker"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          fontSize: 11,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <input
+                          type="color"
+                          value={selectedStylable?.accent || '#C84B31'}
+                          onChange={(e) => applyColorToSelected(e.target.value)}
+                          style={{ width: 24, height: 24, border: 'none', padding: 0, background: 'transparent', cursor: 'pointer' }}
+                        />
+                      </label>
                     </div>
-                    <button
-                      className="fmt-btn"
-                      onClick={() => {
-                        if (selectedNode) {
-                          updateSelectedStyle((item) => {
-                            const n = item as MindmapNode;
-                            n.fillMode = n.fillMode === 'solid' ? 'outline' : 'solid';
-                          });
-                        }
-                      }}
-                    >
-                      ◐ Fill
-                    </button>
                   </div>
+                  {selectedNode && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                      <div className="format-group">
+                        <button
+                          className={`fmt-btn ${selectedNode.fillMode !== 'solid' ? 'active' : ''}`}
+                          onClick={() => setFillModeForSelected('outline')}
+                        >
+                          ▢ Outline
+                        </button>
+                        <button
+                          className={`fmt-btn ${selectedNode.fillMode === 'solid' ? 'active' : ''}`}
+                          onClick={() => setFillModeForSelected('solid')}
+                        >
+                          ■ Solid Fill
+                        </button>
+                      </div>
+                      <label style={{ fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={cascadeColorToChildren}
+                          onChange={(e) => setCascadeColorToChildren(e.target.checked)}
+                        />
+                        Apply color &amp; fill to all children
+                      </label>
+                      <button
+                        className="btn"
+                        style={{ width: '100%', fontSize: 11.5, padding: '4px 8px' }}
+                        onClick={harmonizeBranchStyle}
+                      >
+                        🎨 Unify All Children to This Format
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="popover-section">
@@ -2117,6 +2402,7 @@ export default function App() {
                 <button className="ctx-btn" onClick={startReparent}>🔗 Link</button>
               )}
               <button className="ctx-btn" onClick={() => { s.contextBarHidden = true; setDetailPopoverNodeId(selected.id); bumpUi(); }}>📝 Details</button>
+              <button className="ctx-btn" title="Unify all children under this node to match its color & format" onClick={() => { s.contextBarHidden = true; harmonizeBranchStyle(); }}>🎨 Unify</button>
               <button className="ctx-btn" onClick={toggleFoldSelected}>Fold</button>
             </>
           )}
@@ -2171,7 +2457,7 @@ export default function App() {
         </div>
       )}
 
-      {/* On-Demand Wrappable Descriptive Text Box (Hidden by Default) */}
+      {/* On-Demand Draggable Descriptive Text Box (Auto-dismisses on modals/Escape/canvas click) */}
       {detailPopoverNodeId && (() => {
         const targetNode = s.nodes.find((n) => n.id === detailPopoverNodeId);
         if (!targetNode) return null;
@@ -2180,30 +2466,93 @@ export default function App() {
             onClick={(e) => e.stopPropagation()}
             style={{
               position: 'fixed',
-              right: 20,
-              top: 76,
-              width: 340,
-              maxWidth: 'calc(100vw - 32px)',
+              left: detailPopoverPos.x,
+              top: detailPopoverPos.y,
+              width: 350,
+              maxWidth: 'calc(100vw - 24px)',
               background: 'var(--surface-bg, #FAF8F4)',
               border: '1px solid var(--stone-border, #D5CBB8)',
-              borderTop: `3px solid ${targetNode.accent || '#C84B31'}`,
+              borderTop: `4px solid ${targetNode.accent || '#C84B31'}`,
               borderRadius: 10,
-              boxShadow: '0 14px 36px rgba(0,0,0,0.18)',
-              padding: 14,
-              zIndex: 4200,
+              boxShadow: '0 14px 36px rgba(0,0,0,0.22)',
+              padding: 12,
+              zIndex: 3100,
               display: 'flex',
               flexDirection: 'column',
               gap: 8,
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <strong style={{ fontSize: 14, wordBreak: 'break-word' }}>
-                {targetNode.text.replace(/\n/g, ' ')}
+            <div
+              onPointerDown={(e) => {
+                if ((e.target as HTMLElement).closest('button')) return;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                detailDragRef.current = {
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origX: detailPopoverPos.x,
+                  origY: detailPopoverPos.y,
+                };
+              }}
+              onPointerMove={(e) => {
+                if (!detailDragRef.current) return;
+                const nextX = Math.min(
+                  Math.max(12, detailDragRef.current.origX + (e.clientX - detailDragRef.current.startX)),
+                  window.innerWidth - 180
+                );
+                const nextY = Math.min(
+                  Math.max(58, detailDragRef.current.origY + (e.clientY - detailDragRef.current.startY)),
+                  window.innerHeight - 100
+                );
+                setDetailPopoverPos({ x: nextX, y: nextY });
+              }}
+              onPointerUp={(e) => {
+                detailDragRef.current = null;
+                try {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
+              }}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                cursor: 'grab',
+                userSelect: 'none',
+                borderBottom: '1px solid var(--stone-border, #D5CBB8)',
+                paddingBottom: 6,
+              }}
+              title="Drag header to move"
+            >
+              <strong style={{ fontSize: 14.5, color: '#1C1E21', wordBreak: 'break-word', flex: 1 }}>
+                ⠿ {targetNode.text.replace(/\n/g, ' ')}
               </strong>
-              <button className="ctx-btn" onClick={() => setDetailPopoverNodeId(null)}>✕</button>
+              <button
+                type="button"
+                aria-label="Close details"
+                onClick={() => setDetailPopoverNodeId(null)}
+                style={{
+                  background: '#EFECE4',
+                  color: '#1C1E21',
+                  border: '1px solid #C6BCA8',
+                  borderRadius: 6,
+                  width: 28,
+                  height: 28,
+                  fontSize: 14,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                ✕
+              </button>
             </div>
             <textarea
-              rows={6}
+              rows={7}
               value={targetNode.notes || ''}
               placeholder="Descriptive summary or context for this node (saved natively in .mm)..."
               onChange={(e) => {
@@ -2217,13 +2566,14 @@ export default function App() {
                 resize: 'vertical',
                 whiteSpace: 'pre-wrap',
                 wordWrap: 'break-word',
-                padding: 8,
+                padding: 10,
                 borderRadius: 6,
                 border: '1px solid var(--stone-border, #D5CBB8)',
                 background: '#FFFFFF',
                 color: '#1C1E21',
-                fontSize: 13,
-                lineHeight: 1.5,
+                fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+                fontSize: 13.5,
+                lineHeight: 1.55,
               }}
             />
           </div>
@@ -2315,13 +2665,13 @@ export default function App() {
         </div>
       )}
 
-      {/* Document-to-Mindmap Modal (Online-Only AI via Yantra Vault + Kosh) */}
+      {/* Document-to-Mindmap Modal (Focused on Ingestion, Scan & Build — Uses App-Level Keys & AI Config) */}
       {docModalOpen && (
         <div className="modal-backdrop" onClick={() => !docBusy && closeDocModal()}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <span className="modal-title">AI Document Import (Vault + Kosh)</span>
-              <button className="btn" disabled={Boolean(docBusy)} onClick={closeDocModal}>✕</button>
+              <span className="modal-title">AI Document Import</span>
+              <button className="btn" onClick={closeDocModal}>✕</button>
             </div>
 
             {!isOnline && (
@@ -2332,18 +2682,24 @@ export default function App() {
               </div>
             )}
 
-            {/* Clean Single-Line Yantra Key Vault & Kosh Status Strip */}
+            {/* Read-Only App-Level Vault & Process Model Summary */}
             <div className="folder-bar" style={{ flexWrap: 'wrap', gap: 8 }}>
-              <div>
-                <span className="file-meta">Yantra Key Vault &amp; Kosh Process Models</span>
-                <strong style={{ fontSize: 12.5 }}>
-                  {vaultUnlocked
-                    ? `🔓 Ready · ${runnableModels.length} Runnable Model(s)`
-                    : '🔒 Locked — Unlock Key Vault & Select Kosh Models'}
+              <div style={{ flex: 1, minWidth: 220 }}>
+                <strong style={{ fontSize: 12.5, display: 'block' }}>
+                  {vaultSummary.isUnlocked
+                    ? `🔓 Vault Unlocked · ${vaultSummary.vaultName}`
+                    : vaultSummary.status === 'locked'
+                      ? `🔒 Vault Locked · ${vaultSummary.vaultName}`
+                      : '🔒 No Key Vault Unlocked'}
                 </strong>
+                <span className="file-meta" style={{ display: 'block', marginTop: 2 }}>
+                  {vaultReady
+                    ? `Scan: ${resolvedScanModel?.model.label || resolvedScanModel?.model.id || 'Unassigned'} · Build: ${resolvedSynthModel?.model.label || resolvedSynthModel?.model.id || 'Unassigned'}`
+                    : 'Configure your Key Vault, Kosh Models & Process Allocation in Keys & AI.'}
+                </span>
               </div>
-              <button className="btn btn-ink" onClick={() => setKeyVaultModalOpen(true)}>
-                🔑 Keys &amp; Models
+              <button className="btn" onClick={() => setKeyVaultModalOpen(true)}>
+                ⚙ Keys &amp; AI
               </button>
             </div>
 
@@ -2376,7 +2732,7 @@ export default function App() {
               />
             </div>
 
-            <div className="folder-bar" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <div className="folder-bar" style={{ flexWrap: 'wrap', gap: 10 }}>
               <div style={{ display: 'flex', gap: 10, fontSize: 12 }}>
                 <label><input type="radio" checked={docTargetMode === 'tabs'} onChange={() => setDocTargetMode('tabs')} /> Separate Workbook Tabs</label>
                 <label><input type="radio" checked={docTargetMode === 'replace'} onChange={() => setDocTargetMode('replace')} /> Replace Map</label>
@@ -2387,6 +2743,7 @@ export default function App() {
               </label>
             </div>
 
+            {/* Consolidation (Fewer Maps) & Density (Fewer Nodes) Controls */}
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <input
                 type="text"
@@ -2394,23 +2751,32 @@ export default function App() {
                 style={{ flex: 1, minWidth: 220 }}
                 value={docTopicQuery}
                 onChange={(e) => setDocTopicQuery(e.target.value)}
-                placeholder="Describe content/sections to find (e.g. Commercials, T&C, Datacenter & Technical)"
+                placeholder="Describe scope & exclusions (e.g. DC power, UPS & cooling only — exclude compute/storage)"
               />
+              {docTargetMode === 'tabs' && (
+                <select
+                  className="palette-select"
+                  style={{ maxWidth: 165 }}
+                  title="Consolidate overlapping topics into fewer maps"
+                  value={docMaxBuckets}
+                  onChange={(e) => setDocMaxBuckets(Number(e.target.value))}
+                >
+                  <option value={1}>1 Consolidated Map</option>
+                  <option value={2}>Up to 2 Maps</option>
+                  <option value={3}>Up to 3 Maps</option>
+                  <option value={4}>Up to 4 Maps</option>
+                </select>
+              )}
               <select
                 className="palette-select"
-                style={{ maxWidth: 240 }}
-                value={selectedScanModel || stageAssignments.scan?.modelId || runnableModels[0]?.model.id || ''}
-                onChange={(e) => setSelectedScanModel(e.target.value)}
+                style={{ maxWidth: 175 }}
+                title="Control node count and tree depth"
+                value={docTreeDensity}
+                onChange={(e) => setDocTreeDensity(e.target.value as TreeDensity)}
               >
-                {runnableModels.length === 0 ? (
-                  <option value="">Unlock Vault &amp; Select Models…</option>
-                ) : (
-                  runnableModels.map((rm) => (
-                    <option key={`${rm.labId}::${rm.model.id}`} value={rm.model.id}>
-                      {rm.model.label || rm.model.id} ({rm.labName})
-                    </option>
-                  ))
-                )}
+                <option value="compact">Compact (Fewer Nodes)</option>
+                <option value="balanced">Balanced Tree</option>
+                <option value="detailed">Detailed Tree</option>
               </select>
             </div>
 
@@ -2421,8 +2787,24 @@ export default function App() {
             )}
 
             {docBusy && (
-              <div style={{ padding: '8px 10px', borderRadius: 6, background: 'var(--canvas-bg, #F3EFE6)', border: '1px solid var(--stone-border, #D5CBB8)', fontSize: 12.5, fontWeight: 600 }}>
-                ⏳ {docBusy}
+              <div
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: 6,
+                  background: 'var(--canvas-bg, #F3EFE6)',
+                  border: '1px solid var(--stone-border, #D5CBB8)',
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <span>⏳ {docBusy}</span>
+                <button className="btn btn-primary" style={{ padding: '3px 10px', fontSize: 11.5 }} onClick={handleStopImport}>
+                  ■ Stop
+                </button>
               </div>
             )}
 
@@ -2430,13 +2812,15 @@ export default function App() {
               <>
                 <textarea
                   className="text-input"
-                  rows={6}
+                  rows={5}
                   value={docSourceText}
                   onChange={(e) => setDocSourceText(e.target.value)}
                   placeholder="Paste document text or choose a .pdf / .docx / .md file above..."
                 />
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                  <button className="btn" disabled={Boolean(docBusy)} onClick={closeDocModal}>Cancel</button>
+                  <button className="btn" onClick={docBusy ? handleStopImport : closeDocModal}>
+                    {docBusy ? 'Stop' : 'Cancel'}
+                  </button>
                   <button
                     className="btn btn-primary"
                     disabled={!isOnline || Boolean(docBusy)}

@@ -14,6 +14,8 @@ export const REMOTE_OAUTH_CONFIG_URL =
 export const KOSH_CATALOG_URL =
   'https://project-yantra.github.io/yantra-kosh/catalog.json';
 
+const MANDALA_ASSIGNMENTS_KEY = 'mandala_tool_process_assignments_v1';
+
 export const yantraAuth = new YantraAuth({
   remoteConfigUrl: REMOTE_OAUTH_CONFIG_URL,
   apkBridgeRedirectUri: 'https://project-vayga.github.io/Sutramandal/',
@@ -32,40 +34,152 @@ export const yantraModelApi = new YantraModelAPI(yantraVault);
 
 export type MandalaStage = 'scan' | 'synthesize';
 
-export interface MandalaStageAssignments {
-  scan?: { labId: string; modelId: string };
-  synthesize?: { labId: string; modelId: string };
+export interface MandalaStageAssignment {
+  labId: string;
+  modelId: string;
 }
 
-export function getMandalaRunnableModels(): Array<{
+export interface MandalaStageAssignments {
+  scan?: MandalaStageAssignment;
+  synthesize?: MandalaStageAssignment;
+}
+
+export interface RunnableMandalaModel {
   labId: string;
   labName: string;
   model: ModelSpec;
-}> {
+}
+
+export interface MandalaVaultSummary {
+  status: string;
+  isUnlocked: boolean;
+  vaultName: string;
+  runnableCount: number;
+}
+
+export function getMandalaRunnableModels(): RunnableMandalaModel[] {
   return yantraVault.getEnabledModelsForStage('chat');
 }
 
-export function loadMandalaStageAssignments(): MandalaStageAssignments {
-  const raw = (yantraVault.getStageAssignments() || {}) as Record<
-    string,
-    { labId: string; modelId: string } | undefined
-  >;
+export function isFreeRouterModel(rm: RunnableMandalaModel): boolean {
+  const id = (rm.model.id || '').toLowerCase();
+  const lbl = (rm.model.label || '').toLowerCase();
+  return id === 'openrouter/free' || id.endsWith(':free') || lbl.includes('free router');
+}
+
+/**
+ * Picks the best runnable model automatically, avoiding slow/rate-limited
+ * OpenRouter Free Router whenever a paid/fast model is available.
+ */
+export function pickPreferredMandalaModel(
+  runnable: RunnableMandalaModel[],
+  stage: MandalaStage
+): RunnableMandalaModel | null {
+  if (!runnable.length) return null;
+  const nonFree = runnable.filter((rm) => !isFreeRouterModel(rm));
+  const pool = nonFree.length ? nonFree : runnable;
+
+  if (stage === 'scan') {
+    const fastMatch = pool.find((rm) => {
+      const id = rm.model.id.toLowerCase();
+      return (
+        id.includes('gemini-2.5-flash') ||
+        id.includes('gemini-2.0-flash') ||
+        id.includes('flash') ||
+        id.includes('haiku') ||
+        id.includes('gpt-4o-mini')
+      );
+    });
+    return fastMatch || pool[0];
+  }
+
+  // Synthesize prefers strong structured reasoning models
+  const synthMatch = pool.find((rm) => {
+    const id = rm.model.id.toLowerCase();
+    return (
+      id.includes('sonnet') ||
+      id.includes('gemini-2.5-pro') ||
+      id.includes('gpt-5') ||
+      id.includes('gpt-4o') ||
+      id.includes('flash')
+    );
+  });
+  return synthMatch || pool[0];
+}
+
+export function getMandalaVaultSummary(): MandalaVaultSummary {
+  const status = yantraVault.getKeyVaultStatus();
+  const isUnlocked = status === 'unlocked';
+  const desc = yantraVault.getActiveVaultDescriptor();
+  const runnable = getMandalaRunnableModels();
   return {
-    scan: raw.mandala_scan || raw.scan,
-    synthesize: raw.mandala_synthesize || raw.synthesize,
+    status,
+    isUnlocked,
+    vaultName: desc?.name || (isUnlocked ? 'Active Key Vault' : 'No Vault Selected'),
+    runnableCount: runnable.length,
+  };
+}
+
+export function loadMandalaStageAssignments(): MandalaStageAssignments {
+  let local: MandalaStageAssignments = {};
+  try {
+    const rawLocal = localStorage.getItem(MANDALA_ASSIGNMENTS_KEY);
+    if (rawLocal) {
+      local = JSON.parse(rawLocal) as MandalaStageAssignments;
+    }
+  } catch {
+    // ignore storage read errors
+  }
+
+  const sdkRaw = (yantraVault.getStageAssignments() || {}) as Record<
+    string,
+    MandalaStageAssignment | undefined
+  >;
+
+  return {
+    scan: local.scan || sdkRaw.mandala_scan || sdkRaw.scan,
+    synthesize: local.synthesize || sdkRaw.mandala_synthesize || sdkRaw.synthesize,
   };
 }
 
 export function saveMandalaStageAssignments(assignments: MandalaStageAssignments): void {
-  const existing = (yantraVault.getStageAssignments() || {}) as Record<
-    string,
-    { labId: string; modelId: string }
-  >;
-  const next: Record<string, { labId: string; modelId: string }> = { ...existing };
-  if (assignments.scan) next.mandala_scan = assignments.scan;
-  if (assignments.synthesize) next.mandala_synthesize = assignments.synthesize;
-  yantraVault.setStageAssignments(next);
-  void yantraVault.pushWorkspacesToCloud().catch(() => {});
+  try {
+    localStorage.setItem(MANDALA_ASSIGNMENTS_KEY, JSON.stringify(assignments));
+  } catch {
+    // ignore storage quota errors
+  }
+
+  try {
+    const existing = (yantraVault.getStageAssignments() || {}) as Record<
+      string,
+      MandalaStageAssignment
+    >;
+    const next: Record<string, MandalaStageAssignment> = { ...existing };
+    if (assignments.scan) next.mandala_scan = assignments.scan;
+    if (assignments.synthesize) next.mandala_synthesize = assignments.synthesize;
+    yantraVault.setStageAssignments(next);
+    void yantraVault.pushWorkspacesToCloud().catch(() => {});
+  } catch {
+    // tool-level localStorage persistence still holds even if no cloud workspace is active
+  }
+}
+
+export function resolveMandalaStageModel(stage: MandalaStage): RunnableMandalaModel | null {
+  const runnable = getMandalaRunnableModels();
+  if (!runnable.length) return null;
+
+  const assignments = loadMandalaStageAssignments();
+  const saved = assignments[stage];
+  if (saved?.modelId) {
+    const exact = runnable.find(
+      (rm) => rm.model.id === saved.modelId && (!saved.labId || rm.labId === saved.labId)
+    );
+    if (exact) return exact;
+    const byModelId = runnable.find((rm) => rm.model.id === saved.modelId);
+    if (byModelId) return byModelId;
+  }
+
+  return pickPreferredMandalaModel(runnable, stage);
 }
 
 let remoteConfigPromise: Promise<void> | null = null;
