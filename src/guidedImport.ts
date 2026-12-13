@@ -214,9 +214,7 @@ export async function aiBuildSmartTree(
         `### Match ${idx + 1}: ${m.heading} (Pages: ${m.pages})
 ${m.fullText}`
     )
-    .join('
-
-')
+    .join('\n\n')
     .slice(0, 32000);
 
   const systemPrompt = `You are a spatial knowledge architect for Mandala.
