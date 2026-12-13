@@ -13,7 +13,8 @@ export interface ScannedSectionMatch {
   confirmed: boolean;
 }
 
-export type TreeDensity = 'compact' | 'balanced' | 'detailed';
+export type TreeMaxDepth = 2 | 3 | 4;
+export type TreeBranchWidth = 'focused' | 'standard' | 'broad';
 
 export interface ScanOptions {
   maxBuckets?: number; // 1, 2, 3, or 4 consolidated maps/buckets
@@ -22,7 +23,8 @@ export interface ScanOptions {
 }
 
 export interface BuildTreeOptions {
-  density?: TreeDensity;
+  maxDepth?: TreeMaxDepth;
+  branchWidth?: TreeBranchWidth;
   autoFold?: boolean;
   signal?: AbortSignal;
 }
@@ -140,7 +142,7 @@ async function runMandalaModel(
  * Consolidates overlapping topic bucket labels so Mandala never creates
  * a dozen fragmented tabs when the user requested fewer maps.
  */
-function consolidateMatches(
+export function consolidateMatches(
   matches: ScannedSectionMatch[],
   maxBuckets: number,
   fallbackBucketName: string
@@ -167,7 +169,6 @@ function consolidateMatches(
 
   return matches.map((m) => {
     if (topSet.has(m.queryTopic)) return m;
-    // Merge minor/overlapping bucket into closest top bucket by shared words, else last top bucket
     const words = new Set(m.queryTopic.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2));
     let bestTopic = topTopics[topTopics.length - 1];
     let bestOverlap = 0;
@@ -209,8 +210,8 @@ ${bucketRule}
 - "heading": A concise 2-6 word conceptual section title. NEVER use a page number (e.g. "Page 12") as a heading.
 - "pages": Explicit page reference(s) from [Page N] markers (e.g. "pp. 12-14" or "p. 7", or "Not numbered" if none exist).
 - "preview": A crisp 1-2 sentence summary of what this section covers.
-- "excerpt": The key relevant facts, numbers, clauses, and requirements extracted from the text (up to ~1200 chars), preserving page references.
-- Return at most 6 high-value consolidated sections per chunk (skip minor repetitive mentions).`;
+- "excerpt": The key relevant facts, numbers, clauses, specs, capacities, SLAs, and requirements extracted from the text (up to ~1600 chars), preserving exact page references so Pass 2 can build multi-level detail.
+- Return up to 8 high-value consolidated sections per chunk (skip minor repetitive mentions).`;
 
   const allMatches: ScannedSectionMatch[] = [];
 
@@ -260,22 +261,41 @@ export async function aiBuildSmartTree(
   palette: PaletteKey,
   options: BuildTreeOptions = {}
 ): Promise<MindmapNode[]> {
-  const { density = 'compact', autoFold = true, signal } = options;
+  const { maxDepth = 3, branchWidth = 'standard', autoFold = true, signal } = options;
 
   const combinedSource = confirmedMatches
     .map((m, idx) => `### Match ${idx + 1}: ${m.heading} (Pages: ${m.pages})\n${m.fullText}`)
     .join('\n\n')
-    .slice(0, 48_000);
+    .slice(0, 90_000);
 
-  const densityRule =
-    density === 'compact'
-      ? `- EXECUTIVE COMPACT TREE: Create ONLY 3 to 5 primary branches and at most 2 to 3 concise sub-nodes per branch (maximum depth = 2 levels below root, target ~10-18 total nodes). Merge overlapping points aggressively into clean executive buckets.`
-      : density === 'balanced'
-        ? `- BALANCED TREE: Create 4 to 6 primary branches with 2 to 4 focused sub-nodes each (maximum depth = 2-3 levels, target ~18-28 total nodes). Merge duplicate clauses.`
-        : `- DETAILED TREE: Create 4 to 7 primary branches with 3 to 5 sub-nodes each (up to 3 levels deep) capturing finer technical/commercial breakdown while still avoiding duplicates.`;
+  const widthInstruction =
+    branchWidth === 'focused'
+      ? '3 to 4 primary Level-1 branches'
+      : branchWidth === 'broad'
+        ? '6 to 8 primary Level-1 branches'
+        : '4 to 6 primary Level-1 branches';
+
+  const depthInstruction =
+    maxDepth === 2
+      ? `- TARGET DEPTH = 2 LEVELS BELOW ROOT:
+  • Level 1: ${widthInstruction}
+  • Level 2: 2 to 4 concise sub-topics under each Level-1 branch
+  • Stop at Level 2 (do not create Level 3).`
+      : maxDepth === 4
+        ? `- TARGET DEPTH = 4 LEVELS BELOW ROOT (DEEP TECHNICAL BREAKDOWN):
+  • Level 1: ${widthInstruction} (major domains)
+  • Level 2: 2 to 4 subsystems / categories under each Level-1 branch
+  • Level 3: 2 to 3 concrete technical requirements, clauses, or specifications under each Level-2 node
+  • Level 4: Specific parameters, thresholds, ratings, or deliverables where the document provides concrete detail.
+  • IMPORTANT: Do NOT produce a flat 1- or 2-level map. Populate Levels 2, 3, and 4 wherever supported by the excerpts.`
+        : `- TARGET DEPTH = 3 LEVELS BELOW ROOT (STANDARD ENTERPRISE DEPTH):
+  • Level 1: ${widthInstruction} (major domains)
+  • Level 2: 2 to 4 sub-areas / subsystems under each Level-1 branch
+  • Level 3: 2 to 3 specific requirements, capacities, specs, clauses, or deliverables under each Level-2 node
+  • IMPORTANT: Do NOT stop at Level 1 or Level 2 alone—actively populate Level 3 leaf details wherever supported by the excerpts.`;
 
   const systemPrompt = `You are a spatial knowledge architect for Mandala.
-Synthesize the confirmed document excerpts into a clean, hierarchical mindmap JSON tree.
+Synthesize the confirmed document excerpts into a clean, rich, multi-level hierarchical mindmap JSON tree.
 CRITICAL RULES:
 - Return ONLY valid JSON matching:
   {
@@ -285,18 +305,25 @@ CRITICAL RULES:
       "pages": "e.g. pp. 4, 12-15",
       "children": [
         {
-          "title": "Crisp 2-5 word conceptual heading",
-          "summary": "Clear, factual context summary with key specs/figures/terms",
-          "pages": "e.g. p. 12",
-          "children": [ ... ]
+          "title": "Crisp 2-5 word Level-1 branch",
+          "summary": "Clear context summary",
+          "pages": "e.g. pp. 12-18",
+          "children": [
+            {
+              "title": "Crisp 2-5 word Level-2 sub-area",
+              "summary": "Specific specs, figures, or terms",
+              "pages": "e.g. p. 14",
+              "children": [ ... Level-3 / Level-4 children as requested ... ]
+            }
+          ]
         }
       ]
     }
   }
 - Every "title" MUST be a short conceptual label (2-5 words). NEVER put raw sentences or page numbers ("Page 14") as a node title.
-- Every "summary" MUST summarize the context clearly and concisely.
+- Every "summary" MUST capture concrete facts, numbers, capacities, SLAs, or clauses from the excerpts.
 - Every "pages" field MUST list the exact page numbers from the source excerpts for detailed reference.
-${densityRule}`;
+${depthInstruction}`;
 
   const userPrompt = `TOPIC / TAB TITLE: ${topicTitle}\n\nCONFIRMED DOCUMENT EXCERPTS:\n${combinedSource}`;
   const raw = await runMandalaModel(modelCatalogId, systemPrompt, userPrompt, signal);
@@ -316,8 +343,6 @@ ${densityRule}`;
     if (cleanPages) return `References: ${cleanPages}`;
     return '';
   };
-
-  const maxDepth = density === 'compact' ? 2 : 3;
 
   const addTreeNode = (
     spec: AITreeNode,
@@ -343,7 +368,8 @@ ${densityRule}`;
           y: nodes.length * 64,
           accent,
           fillMode: parentId === null ? 'solid' : 'outline',
-          collapsed: autoFold && depth >= 2 && children.length > 0,
+          // Only auto-fold deep Level 3+ nodes so Levels 1, 2, and 3 are immediately visible
+          collapsed: autoFold && depth >= 3 && children.length > 0,
         },
         nodes.length,
         palette

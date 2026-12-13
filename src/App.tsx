@@ -64,9 +64,30 @@ import { KeyVaultModal } from './KeyVaultModal';
 import {
   aiBuildSmartTree,
   aiScanDocumentForTopics,
+  consolidateMatches,
   type ScannedSectionMatch,
-  type TreeDensity,
+  type TreeBranchWidth,
+  type TreeMaxDepth,
 } from './guidedImport';
+import {
+  deleteScanCache,
+  exportScanCacheToFile,
+  loadScanCache,
+  parseScanCacheFile,
+  saveScanCache,
+  type MandalaScanCache,
+} from './scanCache';
+
+const CURATED_NODE_COLORS: Array<{ name: string; hex: string }> = [
+  { name: 'Terracotta', hex: '#C84B31' },
+  { name: 'Forest', hex: '#2E6F5E' },
+  { name: 'Slate Blue', hex: '#2C5E8A' },
+  { name: 'Ochre', hex: '#B87D14' },
+  { name: 'Plum', hex: '#7A3E65' },
+  { name: 'Teal', hex: '#1E7C8A' },
+  { name: 'Olive', hex: '#5B7A3B' },
+  { name: 'Charcoal', hex: '#333840' },
+];
 
 function serializeMMWithHidden(state: MindmapState, hiddenIds: string[]): string {
   const xml = serializeMindmapToMM(state);
@@ -181,6 +202,7 @@ export default function App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const docFileInputRef = useRef<HTMLInputElement | null>(null);
+  const scanCacheFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const stateRef = useRef<MindmapState>(createInitialState());
   const historyRef = useRef<string[]>([]);
@@ -244,6 +266,10 @@ export default function App() {
 
   // Branch Color Cascade toggle (ON by default so coloring a node colors its entire branch)
   const [cascadeColorToChildren, setCascadeColorToChildren] = useState<boolean>(true);
+  // Dedicated touch-friendly Color & Fill popover opened from the node context bar
+  const [colorPopoverOpen, setColorPopoverOpen] = useState<boolean>(false);
+  // Tab close confirmation safeguard state
+  const [pendingCloseTab, setPendingCloseTab] = useState<WorkbookTab | null>(null);
 
   // Multi-map Workbook Tabs (bottom tab bar)
   const [workbookTabs, setWorkbookTabs] = useState<WorkbookTab[]>(() => {
@@ -274,8 +300,11 @@ export default function App() {
   const [docTopicQuery, setDocTopicQuery] = useState('');
   const [docMatches, setDocMatches] = useState<ScannedSectionMatch[]>([]);
   const [docStep, setDocStep] = useState<'input' | 'confirm'>('input');
+  const [docFileName, setDocFileName] = useState<string>('');
   const [docMaxBuckets, setDocMaxBuckets] = useState<number>(2);
-  const [docTreeDensity, setDocTreeDensity] = useState<TreeDensity>('compact');
+  const [docMaxDepth, setDocMaxDepth] = useState<TreeMaxDepth>(3);
+  const [docBranchWidth, setDocBranchWidth] = useState<TreeBranchWidth>('standard');
+  const [activeScanCache, setActiveScanCache] = useState<MandalaScanCache | null>(() => loadScanCache());
   const [docBusy, setDocBusy] = useState<string | null>(null);
   const [docAiError, setDocAiError] = useState<string | null>(null);
   const importAbortRef = useRef<AbortController | null>(null);
@@ -611,12 +640,13 @@ export default function App() {
     };
   }, []);
 
-  // Auto-dismiss Details box whenever any modal opens so it never floats over dialogs
+  // Auto-dismiss Details & Color popovers whenever any modal opens so nothing floats over dialogs
   useEffect(() => {
-    if (docModalOpen || cloudModalOpen || closeModalOpen || keyVaultModalOpen || sketchModal.open) {
+    if (docModalOpen || cloudModalOpen || closeModalOpen || keyVaultModalOpen || sketchModal.open || pendingCloseTab) {
       setDetailPopoverNodeId(null);
+      setColorPopoverOpen(false);
     }
-  }, [docModalOpen, cloudModalOpen, closeModalOpen, keyVaultModalOpen, sketchModal.open]);
+  }, [docModalOpen, cloudModalOpen, closeModalOpen, keyVaultModalOpen, sketchModal.open, pendingCloseTab]);
 
   // Close dropdowns on outside click
   useEffect(() => {
@@ -1347,8 +1377,48 @@ export default function App() {
     [fitMapToViewport, updateHiddenArtifacts]
   );
 
+  const archiveTabToRecents = useCallback((tab: WorkbookTab) => {
+    try {
+      const s = stateRef.current;
+      const isCurrent = tab.id === s.mapId;
+      const mm = isCurrent ? serializeMMWithHidden(s, hiddenArtifactIdsRef.current) : tab.mm;
+      const title = isCurrent ? (s.mapTitle || tab.title) : tab.title;
+      const nodeCount = isCurrent
+        ? s.nodes.length
+        : Math.max(1, (mm.match(/<node\b/gi) || []).length);
+      const recents = JSON.parse(localStorage.getItem(STORAGE_KEY_RECENTS) || '[]') as RecentMapEntry[];
+      const filtered = recents.filter((r) => r.id !== tab.id && r.title !== title);
+      filtered.unshift({
+        id: tab.id,
+        title: title || 'Untitled Mindmap',
+        nodeCount,
+        updatedAt: new Date().toLocaleString(),
+        mm,
+      });
+      localStorage.setItem(STORAGE_KEY_RECENTS, JSON.stringify(filtered.slice(0, 12)));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const saveTabLocalMM = useCallback((tab: WorkbookTab) => {
+    const s = stateRef.current;
+    const isCurrent = tab.id === s.mapId;
+    const xml = isCurrent ? serializeMMWithHidden(s, hiddenArtifactIdsRef.current) : tab.mm;
+    const rawTitle = isCurrent ? (s.mapTitle || tab.title) : tab.title;
+    const slug =
+      rawTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'mindmap';
+    downloadFile(xml, `${slug}.mm`, 'application/xml');
+    setSyncStatus(`SAVED LOCAL: ${slug}.mm`);
+  }, []);
+
   const closeWorkbookTab = useCallback(
     (tabId: string) => {
+      const targetTab = workbookTabs.find((t) => t.id === tabId);
+      if (targetTab) archiveTabToRecents(targetTab);
       if (workbookTabs.length <= 1) {
         startBlankMap();
         return;
@@ -1387,7 +1457,7 @@ export default function App() {
         }
       }
     },
-    [activeTabId, fitMapToViewport, startBlankMap, updateHiddenArtifacts, workbookTabs]
+    [activeTabId, archiveTabToRecents, fitMapToViewport, startBlankMap, updateHiddenArtifacts, workbookTabs]
   );
 
   const addNewWorkbookTab = useCallback(() => {
@@ -1434,6 +1504,7 @@ export default function App() {
     }
     setDocModalOpen(false);
     setDocSourceText('');
+    setDocFileName('');
     setDocTopicQuery('');
     setDocMatches([]);
     setDocStep('input');
@@ -1442,7 +1513,48 @@ export default function App() {
     setDocFileStatus('Supports .md, .txt, .docx, and 200+ page .pdf (Full Document)');
   }, []);
 
-  // Pass 1: Online-Only AI Semantic Scan via Tool-Level Saved Process Model
+  const handleLoadCachedScanIntoStep2 = useCallback((cache: MandalaScanCache) => {
+    setDocAiError(null);
+    setDocFileName(cache.docName);
+    setDocFileStatus(cache.docSummary);
+    setDocTopicQuery(cache.topicQuery);
+    setDocMaxBuckets(cache.maxBuckets || 2);
+    setDocMatches(cache.matches.map((m) => ({ ...m })));
+    setDocStep('confirm');
+  }, []);
+
+  const handleDeleteActiveScanCache = useCallback(() => {
+    deleteScanCache();
+    setActiveScanCache(null);
+    setDocMatches([]);
+    setDocStep('input');
+    setDocAiError(null);
+    setSyncStatus('SCAN CACHE DELETED');
+  }, []);
+
+  const handleSaveActiveScanCache = useCallback(() => {
+    if (!activeScanCache) return;
+    const savedName = exportScanCacheToFile(activeScanCache);
+    setSyncStatus(`SAVED SCAN CACHE: ${savedName}`);
+  }, [activeScanCache]);
+
+  const handleOpenScanCacheFile = useCallback((file: File) => {
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const parsed = parseScanCacheFile(String(ev.target?.result || ''), file.name);
+        saveScanCache(parsed);
+        setActiveScanCache(parsed);
+        handleLoadCachedScanIntoStep2(parsed);
+        setSyncStatus(`LOADED SCAN CACHE: ${parsed.docName}`);
+      } catch (err) {
+        setDocAiError(err instanceof Error ? err.message : 'Could not open scan cache file.');
+      }
+    };
+    reader.readAsText(file);
+  }, [handleLoadCachedScanIntoStep2]);
+
+  // Pass 1: Online-Only AI Semantic Scan via Tool-Level Saved Process Model (Persists Active Scan Cache)
   const handleScanDocument = useCallback(async () => {
     setDocAiError(null);
     if (!isOnline) {
@@ -1463,7 +1575,8 @@ export default function App() {
     const controller = new AbortController();
     importAbortRef.current = controller;
     const effectiveBuckets = docTargetMode === 'tabs' ? docMaxBuckets : 1;
-    setDocBusy(`Starting AI semantic scan with ${scanModel.model.label || scanModel.model.id}…`);
+    const modelLabel = scanModel.model.label || scanModel.model.id;
+    setDocBusy(`Starting AI semantic scan with ${modelLabel}…`);
     try {
       const found = await aiScanDocumentForTopics(
         docSourceText,
@@ -1477,7 +1590,20 @@ export default function App() {
       );
       setDocMatches(found);
       setDocStep('confirm');
-      if (!found.length) {
+      if (found.length) {
+        const nextCache: MandalaScanCache = {
+          version: 1,
+          savedAt: new Date().toLocaleString(),
+          docName: docFileName || 'Pasted Document',
+          docSummary: docFileStatus,
+          topicQuery: docTopicQuery,
+          maxBuckets: effectiveBuckets,
+          scanModelLabel: modelLabel,
+          matches: found,
+        };
+        saveScanCache(nextCache);
+        setActiveScanCache(nextCache);
+      } else {
         setDocAiError('The AI model did not find sections matching that description. Try broadening your request.');
       }
     } catch (err) {
@@ -1486,9 +1612,9 @@ export default function App() {
       if (importAbortRef.current === controller) importAbortRef.current = null;
       setDocBusy(null);
     }
-  }, [docMaxBuckets, docSourceText, docTargetMode, docTopicQuery, isOnline]);
+  }, [docFileName, docFileStatus, docMaxBuckets, docSourceText, docTargetMode, docTopicQuery, isOnline]);
 
-  // Pass 2: Online-Only AI Content Tree -> Smart Mindmap (Fewer Maps & Compact/Balanced/Detailed Nodes)
+  // Pass 2: Online-Only AI Content Tree -> Smart Mindmap (Explicit Depth 2/3/4 & Width, Re-runnable from Cache)
   const handleRunDocImport = useCallback(async () => {
     setDocAiError(null);
     if (!isOnline) {
@@ -1501,17 +1627,37 @@ export default function App() {
       setDocAiError('No runnable Kosh model configured. Unlock your Key Vault and assign models in 🔑 Keys & AI.');
       return;
     }
-    const confirmed = docMatches.filter((m) => m.confirmed);
-    if (!confirmed.length) {
+    const rawConfirmed = docMatches.filter((m) => m.confirmed);
+    if (!rawConfirmed.length) {
       setDocAiError('Select at least one confirmed section to build.');
       return;
     }
+
+    // Persist any checkbox toggles back into the active scan cache
+    if (activeScanCache) {
+      const updatedCache: MandalaScanCache = {
+        ...activeScanCache,
+        maxBuckets: docTargetMode === 'tabs' ? docMaxBuckets : 1,
+        matches: docMatches,
+      };
+      saveScanCache(updatedCache);
+      setActiveScanCache(updatedCache);
+    }
+
+    const fallbackName =
+      docTopicQuery.trim().split(/[,\n]+/)[0]?.trim().slice(0, 32) ||
+      rawConfirmed[0].queryTopic ||
+      'Document Summary';
+    const confirmed =
+      docTargetMode === 'tabs'
+        ? consolidateMatches(rawConfirmed, docMaxBuckets, fallbackName)
+        : rawConfirmed;
 
     const s = stateRef.current;
     const ctx = canvasRef.current?.getContext('2d');
     const controller = new AbortController();
     importAbortRef.current = controller;
-    setDocBusy(`AI synthesizing mindmap with ${synthModel.model.label || synthModel.model.id}…`);
+    setDocBusy(`AI synthesizing ${docMaxDepth}-level map with ${synthModel.model.label || synthModel.model.id}…`);
 
     try {
       if (docTargetMode === 'tabs') {
@@ -1526,14 +1672,15 @@ export default function App() {
         for (const [topic, items] of grouped.entries()) {
           if (controller.signal.aborted) throw new Error('Stopped by user.');
           tabIdx += 1;
-          setDocBusy(`AI building map ${tabIdx} of ${grouped.size}: "${topic}"…`);
+          setDocBusy(`AI building ${docMaxDepth}-level map ${tabIdx} of ${grouped.size}: "${topic}"…`);
           const nodes = await aiBuildSmartTree(
             topic,
             items,
             synthModel.model.id,
             s.palette,
             {
-              density: docTreeDensity,
+              maxDepth: docMaxDepth,
+              branchWidth: docBranchWidth,
               autoFold: docAutoFold,
               signal: controller.signal,
             }
@@ -1544,7 +1691,7 @@ export default function App() {
             ...s,
             mapId: tabId,
             mapTitle: topic,
-            mapSubtitle: `AI Extracted (${nodes.length} nodes)`,
+            mapSubtitle: `AI Extracted (${nodes.length} nodes · ${docMaxDepth} levels)`,
             layoutMode: 'radial',
             nodes,
             stickies: [],
@@ -1573,17 +1720,14 @@ export default function App() {
       }
 
       // Single-map mode (Replace Map or Attach to Selected Node)
-      const rootTopic =
-        docTopicQuery.trim().split(/[,\n]+/)[0]?.trim() ||
-        confirmed[0].queryTopic ||
-        'Document Summary';
       const generated = await aiBuildSmartTree(
-        rootTopic,
+        fallbackName,
         confirmed,
         synthModel.model.id,
         s.palette,
         {
-          density: docTreeDensity,
+          maxDepth: docMaxDepth,
+          branchWidth: docBranchWidth,
           autoFold: docAutoFold,
           signal: controller.signal,
         }
@@ -1606,7 +1750,7 @@ export default function App() {
         s.stickies = [];
         s.sketches = [];
         s.mapTitle = generated[0].text;
-        s.mapSubtitle = `AI Extracted (${generated.length} nodes)`;
+        s.mapSubtitle = `AI Extracted (${generated.length} nodes · ${docMaxDepth} levels)`;
         s.selectedId = generated[0].id;
         s.selectedType = 'node';
         s.cloudFileId = null;
@@ -1625,13 +1769,16 @@ export default function App() {
       setDocBusy(null);
     }
   }, [
+    activeScanCache,
     archiveToRecents,
     closeDocModal,
     docAutoFold,
+    docBranchWidth,
     docMatches,
+    docMaxBuckets,
+    docMaxDepth,
     docTargetMode,
     docTopicQuery,
-    docTreeDensity,
     fitMapToViewport,
     isOnline,
     persistState,
@@ -1760,6 +1907,7 @@ export default function App() {
       tapRef.current = { time: 0, id: null };
       s.contextBarHidden = true;
       setDetailPopoverNodeId(null);
+      setColorPopoverOpen(false);
       bumpUi();
       scheduleRender();
     }
@@ -1986,7 +2134,7 @@ export default function App() {
     if (!authReady && !offlineMode) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = document.activeElement?.tagName;
-      if (editingItem || tag === 'INPUT' || tag === 'TEXTAREA' || cloudModalOpen || docModalOpen || closeModalOpen || sketchModal.open || keyVaultModalOpen) {
+      if (editingItem || tag === 'INPUT' || tag === 'TEXTAREA' || cloudModalOpen || docModalOpen || closeModalOpen || sketchModal.open || keyVaultModalOpen || pendingCloseTab) {
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveLocalMM(); }
@@ -1999,6 +2147,7 @@ export default function App() {
         stateRef.current.reparentSourceId = null;
         stateRef.current.contextBarHidden = true;
         setDetailPopoverNodeId(null);
+        setColorPopoverOpen(false);
         bumpUi();
         scheduleRender();
       }
@@ -2217,48 +2366,73 @@ export default function App() {
                   </select>
                 </div>
 
-                <div className="popover-section">
-                  <span className="popover-label">Branch Color &amp; Fill</span>
-                  <div className="swatch-group" style={{ flexWrap: 'wrap', gap: 8 }}>
-                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                      {pal.swatches.map((hex) => (
-                        <span
-                          key={hex}
-                          className="swatch"
-                          style={{ background: hex }}
-                          title={`Apply ${hex}`}
-                          onClick={() => applyColorToSelected(hex)}
-                        />
-                      ))}
-                      <label
-                        title="Custom color picker"
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          fontSize: 11,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <input
-                          type="color"
-                          value={selectedStylable?.accent || '#C84B31'}
-                          onChange={(e) => applyColorToSelected(e.target.value)}
-                          style={{ width: 24, height: 24, border: 'none', padding: 0, background: 'transparent', cursor: 'pointer' }}
-                        />
-                      </label>
-                    </div>
+                <div className="popover-section" onClick={(e) => e.stopPropagation()}>
+                  <span className="popover-label">Node &amp; Branch Color</span>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8, marginTop: 4 }}>
+                    {CURATED_NODE_COLORS.map((c) => {
+                      const active = (selectedStylable?.accent || '').toLowerCase() === c.hex.toLowerCase();
+                      return (
+                        <button
+                          key={c.hex}
+                          type="button"
+                          title={c.name}
+                          aria-label={c.name}
+                          onClick={() => applyColorToSelected(c.hex)}
+                          style={{
+                            width: 30,
+                            height: 30,
+                            borderRadius: 8,
+                            background: c.hex,
+                            border: active ? '2.5px solid #1C1E21' : '1px solid rgba(0,0,0,0.18)',
+                            color: '#FFFFFF',
+                            fontWeight: 700,
+                            fontSize: 13,
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          {active ? '✓' : ''}
+                        </button>
+                      );
+                    })}
                   </div>
+                  <label
+                    style={{
+                      marginTop: 8,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      padding: '4px 8px',
+                      borderRadius: 6,
+                      border: '1px solid var(--stone-border, #D5CBB8)',
+                      background: '#FFFFFF',
+                      fontSize: 11.5,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span>Custom Color ({(selectedStylable?.accent || '#C84B31').toUpperCase()})</span>
+                    <input
+                      type="color"
+                      value={selectedStylable?.accent || '#C84B31'}
+                      onChange={(e) => applyColorToSelected(e.target.value)}
+                      style={{ width: 26, height: 22, border: 'none', padding: 0, background: 'transparent', cursor: 'pointer' }}
+                    />
+                  </label>
                   {selectedNode && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}>
                       <div className="format-group">
                         <button
+                          type="button"
                           className={`fmt-btn ${selectedNode.fillMode !== 'solid' ? 'active' : ''}`}
                           onClick={() => setFillModeForSelected('outline')}
                         >
                           ▢ Outline
                         </button>
                         <button
+                          type="button"
                           className={`fmt-btn ${selectedNode.fillMode === 'solid' ? 'active' : ''}`}
                           onClick={() => setFillModeForSelected('solid')}
                         >
@@ -2271,9 +2445,10 @@ export default function App() {
                           checked={cascadeColorToChildren}
                           onChange={(e) => setCascadeColorToChildren(e.target.checked)}
                         />
-                        Apply color &amp; fill to all children
+                        Apply color &amp; fill to children
                       </label>
                       <button
+                        type="button"
                         className="btn"
                         style={{ width: '100%', fontSize: 11.5, padding: '4px 8px' }}
                         onClick={harmonizeBranchStyle}
@@ -2402,7 +2577,7 @@ export default function App() {
                 <button className="ctx-btn" onClick={startReparent}>🔗 Link</button>
               )}
               <button className="ctx-btn" onClick={() => { s.contextBarHidden = true; setDetailPopoverNodeId(selected.id); bumpUi(); }}>📝 Details</button>
-              <button className="ctx-btn" title="Unify all children under this node to match its color & format" onClick={() => { s.contextBarHidden = true; harmonizeBranchStyle(); }}>🎨 Unify</button>
+              <button className="ctx-btn" title="Choose node/branch color, fill mode & unify children" onClick={() => { s.contextBarHidden = true; setColorPopoverOpen(true); bumpUi(); }}>🎨 Color</button>
               <button className="ctx-btn" onClick={toggleFoldSelected}>Fold</button>
             </>
           )}
@@ -2421,6 +2596,146 @@ export default function App() {
           )}
           <button className="ctx-btn ctx-btn-danger" onClick={deleteSelected}>🗑</button>
           <button className="ctx-btn" onClick={() => { s.contextBarHidden = true; bumpUi(); scheduleRender(); }}>✕</button>
+        </div>
+      )}
+
+      {/* Dedicated Touch-Friendly Color & Fill Picker (Opened from Node Context Bar) */}
+      {colorPopoverOpen && selectedNode && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: 'fixed',
+            right: 20,
+            top: 76,
+            width: 280,
+            maxWidth: 'calc(100vw - 24px)',
+            background: 'var(--surface-bg, #FAF8F4)',
+            border: '1px solid var(--stone-border, #D5CBB8)',
+            borderTop: `4px solid ${selectedNode.accent || '#C84B31'}`,
+            borderRadius: 10,
+            boxShadow: '0 14px 36px rgba(0,0,0,0.22)',
+            padding: 12,
+            zIndex: 3200,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <strong style={{ fontSize: 13.5, color: '#1C1E21' }}>
+              🎨 Color &amp; Fill
+            </strong>
+            <button
+              type="button"
+              aria-label="Close color picker"
+              onClick={() => setColorPopoverOpen(false)}
+              style={{
+                background: '#EFECE4',
+                color: '#1C1E21',
+                border: '1px solid #C6BCA8',
+                borderRadius: 6,
+                width: 26,
+                height: 26,
+                fontSize: 13,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              ✕
+            </button>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
+            {CURATED_NODE_COLORS.map((c) => {
+              const active = (selectedNode.accent || '').toLowerCase() === c.hex.toLowerCase();
+              return (
+                <button
+                  key={c.hex}
+                  type="button"
+                  title={c.name}
+                  onClick={() => applyColorToSelected(c.hex)}
+                  style={{
+                    height: 34,
+                    borderRadius: 8,
+                    background: c.hex,
+                    border: active ? '2.5px solid #1C1E21' : '1px solid rgba(0,0,0,0.2)',
+                    color: '#FFFFFF',
+                    fontWeight: 700,
+                    fontSize: 14,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  {active ? '✓' : ''}
+                </button>
+              );
+            })}
+          </div>
+
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '6px 10px',
+              borderRadius: 6,
+              border: '1px solid var(--stone-border, #D5CBB8)',
+              background: '#FFFFFF',
+              fontSize: 12,
+              cursor: 'pointer',
+            }}
+          >
+            <span>Custom Color ({(selectedNode.accent || '#C84B31').toUpperCase()})</span>
+            <input
+              type="color"
+              value={selectedNode.accent || '#C84B31'}
+              onChange={(e) => applyColorToSelected(e.target.value)}
+              style={{ width: 28, height: 24, border: 'none', padding: 0, background: 'transparent', cursor: 'pointer' }}
+            />
+          </label>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+            <button
+              type="button"
+              className={`btn ${selectedNode.fillMode !== 'solid' ? 'btn-ink' : ''}`}
+              style={{ fontSize: 12, padding: '6px 8px' }}
+              onClick={() => setFillModeForSelected('outline')}
+            >
+              ▢ Outline
+            </button>
+            <button
+              type="button"
+              className={`btn ${selectedNode.fillMode === 'solid' ? 'btn-ink' : ''}`}
+              style={{ fontSize: 12, padding: '6px 8px' }}
+              onClick={() => setFillModeForSelected('solid')}
+            >
+              ■ Solid Fill
+            </button>
+          </div>
+
+          <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={cascadeColorToChildren}
+              onChange={(e) => setCascadeColorToChildren(e.target.checked)}
+            />
+            Apply color &amp; fill to all children
+          </label>
+
+          <button
+            type="button"
+            className="btn"
+            style={{ width: '100%', fontSize: 12, padding: '6px 8px' }}
+            onClick={() => {
+              harmonizeBranchStyle();
+              setColorPopoverOpen(false);
+            }}
+          >
+            ✨ Unify All Children to This Format
+          </button>
         </div>
       )}
 
@@ -2665,10 +2980,10 @@ export default function App() {
         </div>
       )}
 
-      {/* Document-to-Mindmap Modal (Focused on Ingestion, Scan & Build — Uses App-Level Keys & AI Config) */}
+      {/* Document-to-Mindmap Modal (Managed Single Scan Cache + Explicit Depth 2/3/4 & Width) */}
       {docModalOpen && (
         <div className="modal-backdrop" onClick={() => !docBusy && closeDocModal()}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-card" style={{ maxHeight: '90vh', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <span className="modal-title">AI Document Import</span>
               <button className="btn" onClick={closeDocModal}>✕</button>
@@ -2703,56 +3018,156 @@ export default function App() {
               </button>
             </div>
 
-            <div className="folder-bar">
-              <div>
-                <span className="file-meta">Upload .md, .txt, .docx, or 200+ page .pdf</span>
-                <span className="file-meta" style={{ color: 'var(--graphite-ink)' }}>{docFileStatus}</span>
+            {/* Managed Single Pass-1 Scan Cache Strip (Rebuild / Save / Open / Delete) */}
+            <div
+              className="folder-bar"
+              style={{
+                flexWrap: 'wrap',
+                gap: 8,
+                background: activeScanCache ? 'rgba(74, 107, 93, 0.08)' : undefined,
+                borderColor: activeScanCache ? '#4A6B5D' : undefined,
+              }}
+            >
+              <div style={{ flex: 1, minWidth: 200 }}>
+                <span className="file-meta">Active Pass-1 Scan Cache (Rebuild without re-scanning)</span>
+                <strong style={{ fontSize: 12.5, display: 'block' }}>
+                  {activeScanCache
+                    ? `📦 ${activeScanCache.docName} · ${activeScanCache.matches.length} section(s) · ${activeScanCache.savedAt}`
+                    : 'No active scan cache'}
+                </strong>
               </div>
-              <button className="btn btn-ink" disabled={Boolean(docBusy)} onClick={() => docFileInputRef.current?.click()}>Choose File…</button>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {activeScanCache && docStep === 'input' && (
+                  <button
+                    className="btn btn-primary"
+                    style={{ fontSize: 11.5, padding: '4px 9px' }}
+                    disabled={Boolean(docBusy)}
+                    onClick={() => handleLoadCachedScanIntoStep2(activeScanCache)}
+                  >
+                    ▶ Rebuild (0 Scan Tokens)
+                  </button>
+                )}
+                {activeScanCache && (
+                  <button
+                    className="btn"
+                    style={{ fontSize: 11.5, padding: '4px 8px' }}
+                    disabled={Boolean(docBusy)}
+                    title="Save scan cache to disk (.mandala-scan.json)"
+                    onClick={handleSaveActiveScanCache}
+                  >
+                    💾 Save
+                  </button>
+                )}
+                <button
+                  className="btn"
+                  style={{ fontSize: 11.5, padding: '4px 8px' }}
+                  disabled={Boolean(docBusy)}
+                  title="Open a saved .mandala-scan.json cache file"
+                  onClick={() => scanCacheFileInputRef.current?.click()}
+                >
+                  📂 Open
+                </button>
+                {activeScanCache && (
+                  <button
+                    className="btn"
+                    style={{ fontSize: 11.5, padding: '4px 8px', color: '#8E2D1E' }}
+                    disabled={Boolean(docBusy)}
+                    title="Delete active scan cache"
+                    onClick={() => {
+                      if (window.confirm(`Delete cached scan for "${activeScanCache.docName}"?`)) {
+                        handleDeleteActiveScanCache();
+                      }
+                    }}
+                  >
+                    🗑 Delete
+                  </button>
+                )}
+              </div>
               <input
-                ref={docFileInputRef}
+                ref={scanCacheFileInputRef}
                 type="file"
-                accept=".md,.txt,.docx,.pdf,.html,.htm"
+                accept=".json,.mandala-scan.json"
                 style={{ display: 'none' }}
-                onChange={async (e) => {
+                onChange={(e) => {
                   const file = e.target.files?.[0];
-                  if (!file) return;
-                  setDocFileStatus(`Reading ${file.name}…`);
-                  setDocAiError(null);
-                  try {
-                    const res = await readDocumentFileToMarkdown(file, (msg) => setDocFileStatus(msg));
-                    setDocSourceText(res.text);
-                    setDocFileStatus(res.summary);
-                    setDocStep('input');
-                  } catch (err) {
-                    setDocFileStatus(err instanceof Error ? err.message : 'Error reading file');
-                  }
+                  if (file) handleOpenScanCacheFile(file);
                   e.target.value = '';
                 }}
               />
             </div>
 
+            {docStep === 'input' && (
+              <div className="folder-bar">
+                <div>
+                  <span className="file-meta">Upload .md, .txt, .docx, or 200+ page .pdf</span>
+                  <span className="file-meta" style={{ color: 'var(--graphite-ink)' }}>{docFileStatus}</span>
+                </div>
+                <button
+                  className="btn btn-ink"
+                  disabled={Boolean(docBusy)}
+                  onClick={() => {
+                    if (activeScanCache) {
+                      const clearOld = window.confirm(
+                        `A scan cache for "${activeScanCache.docName}" is active. Clear the old cache and load a new document?
+(Tip: Cancel and click "💾 Save" first if you want to keep it.)`
+                      );
+                      if (!clearOld) return;
+                      handleDeleteActiveScanCache();
+                    }
+                    docFileInputRef.current?.click();
+                  }}
+                >
+                  Choose File…
+                </button>
+                <input
+                  ref={docFileInputRef}
+                  type="file"
+                  accept=".md,.txt,.docx,.pdf,.html,.htm"
+                  style={{ display: 'none' }}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setDocFileName(file.name);
+                    setDocFileStatus(`Reading ${file.name}…`);
+                    setDocAiError(null);
+                    try {
+                      const res = await readDocumentFileToMarkdown(file, (msg) => setDocFileStatus(msg));
+                      setDocSourceText(res.text);
+                      setDocFileStatus(res.summary);
+                      setDocStep('input');
+                    } catch (err) {
+                      setDocFileStatus(err instanceof Error ? err.message : 'Error reading file');
+                    }
+                    e.target.value = '';
+                  }}
+                />
+              </div>
+            )}
+
+            {/* Target Mode & Auto-Fold Controls (Available on Both Scan & Rebuild Steps) */}
             <div className="folder-bar" style={{ flexWrap: 'wrap', gap: 10 }}>
-              <div style={{ display: 'flex', gap: 10, fontSize: 12 }}>
+              <div style={{ display: 'flex', gap: 10, fontSize: 12, flexWrap: 'wrap' }}>
                 <label><input type="radio" checked={docTargetMode === 'tabs'} onChange={() => setDocTargetMode('tabs')} /> Separate Workbook Tabs</label>
                 <label><input type="radio" checked={docTargetMode === 'replace'} onChange={() => setDocTargetMode('replace')} /> Replace Map</label>
                 <label><input type="radio" checked={docTargetMode === 'attach'} onChange={() => setDocTargetMode('attach')} /> Attach to Node</label>
               </div>
               <label style={{ fontSize: 12 }}>
-                <input type="checkbox" checked={docAutoFold} onChange={(e) => setDocAutoFold(e.target.checked)} /> Auto-fold deep branches
+                <input type="checkbox" checked={docAutoFold} onChange={(e) => setDocAutoFold(e.target.checked)} /> Auto-fold Level 4 branches
               </label>
             </div>
 
-            {/* Consolidation (Fewer Maps) & Density (Fewer Nodes) Controls */}
+            {/* Explicit Structure Controls: Maps Cap, Max Depth (2/3/4), and Branch Width */}
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              <input
-                type="text"
-                className="text-input"
-                style={{ flex: 1, minWidth: 220 }}
-                value={docTopicQuery}
-                onChange={(e) => setDocTopicQuery(e.target.value)}
-                placeholder="Describe scope & exclusions (e.g. DC power, UPS & cooling only — exclude compute/storage)"
-              />
+              {docStep === 'input' && (
+                <input
+                  type="text"
+                  className="text-input"
+                  style={{ flex: 1, minWidth: 220 }}
+                  value={docTopicQuery}
+                  onChange={(e) => setDocTopicQuery(e.target.value)}
+                  placeholder="Describe scope & exclusions (e.g. DC power, UPS & cooling only — exclude compute/storage)"
+                />
+              )}
               {docTargetMode === 'tabs' && (
                 <select
                   className="palette-select"
@@ -2769,14 +3184,25 @@ export default function App() {
               )}
               <select
                 className="palette-select"
-                style={{ maxWidth: 175 }}
-                title="Control node count and tree depth"
-                value={docTreeDensity}
-                onChange={(e) => setDocTreeDensity(e.target.value as TreeDensity)}
+                style={{ maxWidth: 185 }}
+                title="Maximum hierarchy depth below central root"
+                value={docMaxDepth}
+                onChange={(e) => setDocMaxDepth(Number(e.target.value) as TreeMaxDepth)}
               >
-                <option value="compact">Compact (Fewer Nodes)</option>
-                <option value="balanced">Balanced Tree</option>
-                <option value="detailed">Detailed Tree</option>
+                <option value={2}>Depth: 2 Levels (Brief)</option>
+                <option value={3}>Depth: 3 Levels (Standard)</option>
+                <option value={4}>Depth: 4 Levels (Deep)</option>
+              </select>
+              <select
+                className="palette-select"
+                style={{ maxWidth: 185 }}
+                title="Number of primary branches around root"
+                value={docBranchWidth}
+                onChange={(e) => setDocBranchWidth(e.target.value as TreeBranchWidth)}
+              >
+                <option value="focused">Width: Focused (3-4)</option>
+                <option value="standard">Width: Standard (4-6)</option>
+                <option value="broad">Width: Broad (6-8)</option>
               </select>
             </div>
 
@@ -2834,7 +3260,7 @@ export default function App() {
               <>
                 <div className="browser-col">
                   <div className="browser-col-header">
-                    AI Discovered Sections ({docMatches.filter((m) => m.confirmed).length} / {docMatches.length} confirmed)
+                    Confirmed Sections ({docMatches.filter((m) => m.confirmed).length} / {docMatches.length}) — Adjust Depth, Width, Maps or Build Model &amp; Rebuild Anytime
                   </div>
                   <div className="file-list" style={{ maxHeight: 220 }}>
                     {docMatches.length === 0 ? (
@@ -2862,13 +3288,13 @@ export default function App() {
                   </div>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                  <button className="btn" disabled={Boolean(docBusy)} onClick={() => setDocStep('input')}>← Back</button>
+                  <button className="btn" disabled={Boolean(docBusy)} onClick={() => setDocStep('input')}>← New / Edit Scan</button>
                   <button
                     className="btn btn-primary"
                     disabled={!isOnline || Boolean(docBusy) || docMatches.filter((m) => m.confirmed).length === 0}
                     onClick={() => void handleRunDocImport()}
                   >
-                    2. Build AI Mindmap(s)
+                    2. Build {docMaxDepth}-Level Mindmap(s)
                   </button>
                 </div>
               </>
@@ -3040,159 +3466,254 @@ export default function App() {
         />
       </div>
 
-      {/* Workbook Bottom Tab Strip (hidden while any modal is open to prevent overlap) */}
-      {!cloudModalOpen && !docModalOpen && !closeModalOpen && !sketchModal.open && !keyVaultModalOpen && (
+      {/* Tab Close Safeguard Modal (Archives Closed Tab to Recent Maps) */}
+      {pendingCloseTab && (
+        <div className="modal-backdrop" onClick={() => setPendingCloseTab(null)}>
+          <div className="modal-card" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <span className="modal-title">Close Workbook Tab?</span>
+              <button className="btn" onClick={() => setPendingCloseTab(null)}>✕</button>
+            </div>
+            <div style={{ fontSize: 13.5, lineHeight: 1.5, color: 'var(--graphite-ink, #1C1E21)' }}>
+              Close tab <strong>“{pendingCloseTab.title}”</strong>? A backup copy will automatically be saved to{' '}
+              <strong>File → Switch / Recent Maps</strong> so you can recover it later.
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+              <button className="btn" onClick={() => setPendingCloseTab(null)}>
+                Cancel
+              </button>
+              <button
+                className="btn btn-ink"
+                onClick={() => {
+                  const target = pendingCloseTab;
+                  setPendingCloseTab(null);
+                  saveTabLocalMM(target);
+                  closeWorkbookTab(target.id);
+                }}
+              >
+                💾 Save .mm &amp; Close
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={() => {
+                  const target = pendingCloseTab;
+                  setPendingCloseTab(null);
+                  closeWorkbookTab(target.id);
+                }}
+              >
+                Close Tab
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Unified Non-Overlapping Bottom Dock (Restore Tray + Workbook Tabs + Status & Zoom Footer) */}
       <div
         onClick={(e) => e.stopPropagation()}
         style={{
           position: 'fixed',
-          left: 14,
-          bottom: 48,
+          left: 0,
+          right: 0,
+          bottom: 0,
           zIndex: 1200,
           display: 'flex',
-          alignItems: 'center',
+          flexDirection: 'column',
           gap: 6,
-          maxWidth: 'calc(100vw - 28px)',
-          overflowX: 'auto',
-          padding: '4px 6px',
-          background: 'var(--surface-bg, #FAF8F4)',
-          border: '1px solid var(--stone-border, #D5CBB8)',
-          borderRadius: 8,
-          boxShadow: '0 4px 14px rgba(0,0,0,0.08)',
+          padding: '0 12px 8px 12px',
+          pointerEvents: 'none',
         }}
       >
-        {workbookTabs.map((tab) => (
-          <div
-            key={tab.id}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
-          >
-            <button
-              className={`btn ${tab.id === activeTabId ? 'btn-ink' : ''}`}
-              style={{ padding: '3px 10px', fontSize: 12, whiteSpace: 'nowrap', borderTopRightRadius: 0, borderBottomRightRadius: 0 }}
-              onClick={() => switchWorkbookTab(tab)}
-            >
-              {tab.title}
-            </button>
-            <button
-              className={`btn ${tab.id === activeTabId ? 'btn-ink' : ''}`}
-              style={{ padding: '3px 6px', fontSize: 11, borderTopLeftRadius: 0, borderBottomLeftRadius: 0, opacity: 0.8 }}
-              title={`Close tab "${tab.title}"`}
-              onClick={(e) => {
-                e.stopPropagation();
-                closeWorkbookTab(tab.id);
+        {/* Hidden Artifacts Restore Tray (Docked cleanly above Workbook Tabs) */}
+        {hiddenTrayOpen &&
+          hiddenArtifactIds.length > 0 &&
+          !cloudModalOpen &&
+          !docModalOpen &&
+          !closeModalOpen &&
+          !sketchModal.open &&
+          !keyVaultModalOpen &&
+          !pendingCloseTab && (
+            <div
+              style={{
+                pointerEvents: 'auto',
+                alignSelf: 'flex-start',
+                width: 280,
+                maxWidth: 'calc(100vw - 24px)',
+                background: 'var(--surface-bg, #FAF8F4)',
+                border: '1px solid var(--stone-border, #D5CBB8)',
+                borderRadius: 8,
+                padding: 10,
+                boxShadow: '0 10px 28px rgba(0,0,0,0.16)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
               }}
             >
-              ×
-            </button>
-          </div>
-        ))}
-        <button
-          className="btn"
-          style={{ padding: '3px 8px', fontSize: 12 }}
-          title="Add New Workbook Tab"
-          onClick={addNewWorkbookTab}
-        >
-          + Tab
-        </button>
-        {hiddenArtifactIds.length > 0 && (
-          <button
-            className="btn btn-primary"
-            style={{ padding: '3px 8px', fontSize: 12, whiteSpace: 'nowrap' }}
-            onClick={() => setHiddenTrayOpen((o) => !o)}
-          >
-            Hidden ({hiddenArtifactIds.length})
-          </button>
-        )}
-      </div>
-      )}
-
-      {/* Hidden Artifacts Restore Tray */}
-      {hiddenTrayOpen && hiddenArtifactIds.length > 0 && !cloudModalOpen && !docModalOpen && !closeModalOpen && !sketchModal.open && !keyVaultModalOpen && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          style={{
-            position: 'fixed',
-            left: 14,
-            bottom: 90,
-            zIndex: 2600,
-            width: 280,
-            background: 'var(--surface-bg, #FAF8F4)',
-            border: '1px solid var(--stone-border, #D5CBB8)',
-            borderRadius: 8,
-            padding: 10,
-            boxShadow: '0 10px 28px rgba(0,0,0,0.16)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 6,
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <strong style={{ fontSize: 12 }}>Hidden Stickies &amp; Sketches</strong>
-            <button
-              className="btn"
-              style={{ padding: '2px 6px', fontSize: 11 }}
-              onClick={() => {
-                updateHiddenArtifacts([]);
-                setHiddenTrayOpen(false);
-                persistState('ARTIFACTS RESTORED');
-                scheduleRender();
-              }}
-            >
-              Show All
-            </button>
-          </div>
-          {hiddenArtifactIds.map((hid) => {
-            const st = s.stickies.find((x) => x.id === hid);
-            const sk = s.sketches.find((x) => x.id === hid);
-            const label = st ? `Sticky: ${st.text.slice(0, 26)}` : sk ? `Sketch: ${sk.caption || 'Untitled'}` : hid;
-            return (
-              <div key={hid} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
-                <span>{label}</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong style={{ fontSize: 12 }}>Hidden Stickies &amp; Sketches</strong>
                 <button
                   className="btn"
                   style={{ padding: '2px 6px', fontSize: 11 }}
                   onClick={() => {
-                    updateHiddenArtifacts((prev) => prev.filter((x) => x !== hid));
-                    persistState('ARTIFACT RESTORED');
+                    updateHiddenArtifacts([]);
+                    setHiddenTrayOpen(false);
+                    persistState('ARTIFACTS RESTORED');
                     scheduleRender();
                   }}
                 >
-                  Restore
+                  Show All
                 </button>
               </div>
-            );
-          })}
-        </div>
-      )}
+              {hiddenArtifactIds.map((hid) => {
+                const st = s.stickies.find((x) => x.id === hid);
+                const sk = s.sketches.find((x) => x.id === hid);
+                const label = st ? `Sticky: ${st.text.slice(0, 26)}` : sk ? `Sketch: ${sk.caption || 'Untitled'}` : hid;
+                return (
+                  <div key={hid} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
+                    <span>{label}</span>
+                    <button
+                      className="btn"
+                      style={{ padding: '2px 6px', fontSize: 11 }}
+                      onClick={() => {
+                        updateHiddenArtifacts((prev) => prev.filter((x) => x !== hid));
+                        persistState('ARTIFACT RESTORED');
+                        scheduleRender();
+                      }}
+                    >
+                      Restore
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
-      {/* Bottom Status & Zoom Bar */}
-      <footer className="bottom-bar">
-        <div className="control-pill">
-          <span>
-            NODES: {s.nodes.length} | STICKIES: {s.stickies.length} | SKETCHES: {s.sketches.length} | {s.layoutMode.toUpperCase()}
-          </span>
-          <span>•</span>
-          <span>{syncStatus}</span>
-          <span>•</span>
-          <span>
-            {!isOnline
-              ? 'OFFLINE (LOCAL CACHE)'
-              : session
-                ? `${session.provider.toUpperCase()}: ${session.email}${cloudDirty ? ' • UNSYNCED' : ' • SYNCED'}`
-                : 'LOCAL ONLY'}
-          </span>
-          <span>•</span>
-          <a href="./privacy.html" target="_blank" rel="noreferrer" style={{ color: 'inherit', textDecoration: 'underline' }}>
-            Privacy
-          </a>
-        </div>
-        <div className="control-pill">
-          <button className="btn" style={{ padding: '3px 8px' }} onClick={() => { s.scale = Math.min(3, s.scale * 1.15); scheduleRender(); bumpUi(); }}>+</button>
-          <span>{Math.round(s.scale * 100)}%</span>
-          <button className="btn" style={{ padding: '3px 8px' }} onClick={() => { s.scale = Math.max(0.25, s.scale * 0.85); scheduleRender(); bumpUi(); }}>−</button>
-          <button className="btn" style={{ padding: '3px 8px' }} onClick={fitMapToViewport}>Fit Map</button>
-        </div>
-      </footer>
+        {/* Workbook Tab Strip (Always sits above the footer — zero overlap even when footer wraps) */}
+        {!cloudModalOpen &&
+          !docModalOpen &&
+          !closeModalOpen &&
+          !sketchModal.open &&
+          !keyVaultModalOpen &&
+          !pendingCloseTab && (
+            <div
+              style={{
+                pointerEvents: 'auto',
+                alignSelf: 'flex-start',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                maxWidth: '100%',
+                overflowX: 'auto',
+                padding: '4px 6px',
+                background: 'var(--surface-bg, #FAF8F4)',
+                border: '1px solid var(--stone-border, #D5CBB8)',
+                borderRadius: 8,
+                boxShadow: '0 4px 14px rgba(0,0,0,0.08)',
+              }}
+            >
+              {workbookTabs.map((tab) => (
+                <div
+                  key={tab.id}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 1 }}
+                >
+                  <button
+                    className={`btn ${tab.id === activeTabId ? 'btn-ink' : ''}`}
+                    style={{
+                      padding: '3px 10px',
+                      fontSize: 12,
+                      whiteSpace: 'nowrap',
+                      borderTopRightRadius: 0,
+                      borderBottomRightRadius: 0,
+                    }}
+                    onClick={() => switchWorkbookTab(tab)}
+                  >
+                    {tab.title}
+                  </button>
+                  <button
+                    className={`btn ${tab.id === activeTabId ? 'btn-ink' : ''}`}
+                    style={{
+                      padding: '3px 6px',
+                      fontSize: 11,
+                      borderTopLeftRadius: 0,
+                      borderBottomLeftRadius: 0,
+                      opacity: 0.85,
+                    }}
+                    title={`Close tab "${tab.title}"`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPendingCloseTab(tab);
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+              <button
+                className="btn"
+                style={{ padding: '3px 8px', fontSize: 12, whiteSpace: 'nowrap' }}
+                title="Add New Workbook Tab"
+                onClick={addNewWorkbookTab}
+              >
+                + Tab
+              </button>
+              {hiddenArtifactIds.length > 0 && (
+                <button
+                  className="btn btn-primary"
+                  style={{ padding: '3px 8px', fontSize: 12, whiteSpace: 'nowrap' }}
+                  onClick={() => setHiddenTrayOpen((o) => !o)}
+                >
+                  Hidden ({hiddenArtifactIds.length})
+                </button>
+              )}
+            </div>
+          )}
+
+        {/* Bottom Status & Zoom Bar (Static inside unified flex dock — cannot overlap tabs) */}
+        <footer
+          className="bottom-bar"
+          style={{
+            position: 'static',
+            left: 'auto',
+            right: 'auto',
+            bottom: 'auto',
+            width: '100%',
+            boxSizing: 'border-box',
+            pointerEvents: 'auto',
+            padding: 0,
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 6,
+          }}
+        >
+          <div className="control-pill" style={{ flexWrap: 'wrap', rowGap: 2 }}>
+            <span>
+              NODES: {s.nodes.length} | STICKIES: {s.stickies.length} | SKETCHES: {s.sketches.length} | {s.layoutMode.toUpperCase()}
+            </span>
+            <span>•</span>
+            <span>{syncStatus}</span>
+            <span>•</span>
+            <span>
+              {!isOnline
+                ? 'OFFLINE (LOCAL CACHE)'
+                : session
+                  ? `${session.provider.toUpperCase()}: ${session.email}${cloudDirty ? ' • UNSYNCED' : ' • SYNCED'}`
+                  : 'LOCAL ONLY'}
+            </span>
+            <span>•</span>
+            <a href="./privacy.html" target="_blank" rel="noreferrer" style={{ color: 'inherit', textDecoration: 'underline' }}>
+              Privacy
+            </a>
+          </div>
+          <div className="control-pill" style={{ flexShrink: 0 }}>
+            <button className="btn" style={{ padding: '3px 8px' }} onClick={() => { s.scale = Math.min(3, s.scale * 1.15); scheduleRender(); bumpUi(); }}>+</button>
+            <span>{Math.round(s.scale * 100)}%</span>
+            <button className="btn" style={{ padding: '3px 8px' }} onClick={() => { s.scale = Math.max(0.25, s.scale * 0.85); scheduleRender(); bumpUi(); }}>−</button>
+            <button className="btn" style={{ padding: '3px 8px' }} onClick={fitMapToViewport}>Fit Map</button>
+          </div>
+        </footer>
+      </div>
     </>
   );
 }
