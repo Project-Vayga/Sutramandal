@@ -54,14 +54,10 @@ import type {
 import { ensureRemoteOAuthConfig, MandalaSealIcon, yantraAuth } from './yantraClient';
 import { exportPrintWithSeparateAppendix } from './printAppendix';
 import {
-  clearLocalEncryptedVault,
-  inferProviderFromKey,
-  loadKeyFromCloudYantraVault,
   loadLocalEncryptedVault,
-  saveLocalEncryptedVault,
-  type AIProviderId,
   type VaultKeyConfig,
 } from './aiVault';
+import { KeyVaultModal } from './KeyVaultModal';
 import {
   aiBuildSmartTree,
   aiScanDocumentForTopics,
@@ -230,11 +226,10 @@ export default function App() {
   const [hiddenTrayOpen, setHiddenTrayOpen] = useState(false);
 
   const updateHiddenArtifacts = useCallback((updater: string[] | ((prev: string[]) => string[])) => {
-    setHiddenArtifactIds((prev) => {
-      const next = typeof updater === 'function' ? updater(prev) : updater;
-      hiddenArtifactIdsRef.current = next;
-      return next;
-    });
+    const next =
+      typeof updater === 'function' ? updater(hiddenArtifactIdsRef.current) : updater;
+    hiddenArtifactIdsRef.current = next;
+    setHiddenArtifactIds(next);
   }, []);
 
   // On-demand wrappable descriptive text box (closed by default)
@@ -274,13 +269,9 @@ export default function App() {
   const [docBusy, setDocBusy] = useState<string | null>(null);
   const [docAiError, setDocAiError] = useState<string | null>(null);
 
-  // Yantra Vault API Key State (Encrypted locally or pulled from Cloud .yantra-vault)
+  // Yantra Key Vault State (Dedicated Saar-style Modal)
   const [vaultConfig, setVaultConfig] = useState<VaultKeyConfig | null>(null);
-  const [vaultSetupOpen, setVaultSetupOpen] = useState<boolean>(false);
-  const [vaultKeyInput, setVaultKeyInput] = useState<string>('');
-  const [vaultProviderInput, setVaultProviderInput] = useState<AIProviderId>('openrouter');
-  const [vaultPassphrase, setVaultPassphrase] = useState<string>('');
-  const [vaultBusy, setVaultBusy] = useState<boolean>(false);
+  const [keyVaultModalOpen, setKeyVaultModalOpen] = useState<boolean>(false);
 
   // Unified Cloud Vault Modal (Google Drive + OneDrive via YantraAuth)
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
@@ -1286,47 +1277,16 @@ export default function App() {
     switchWorkbookTab(newTab);
   }, [switchWorkbookTab, workbookTabs.length]);
 
-  const handleSaveVaultKey = useCallback(async () => {
-    const key = vaultKeyInput.trim();
-    if (!key) {
-      setDocAiError('Please paste an API key (OpenRouter, Gemini, Claude, or OpenAI).');
-      return;
-    }
-    setVaultBusy(true);
+  const closeDocModal = useCallback(() => {
+    setDocModalOpen(false);
+    setDocSourceText('');
+    setDocTopicQuery('');
+    setDocMatches([]);
+    setDocStep('input');
     setDocAiError(null);
-    try {
-      const cfg: VaultKeyConfig = {
-        provider: vaultProviderInput || inferProviderFromKey(key),
-        apiKey: key,
-      };
-      await saveLocalEncryptedVault(cfg);
-      setVaultConfig(cfg);
-      setVaultKeyInput('');
-      setVaultSetupOpen(false);
-    } catch (err) {
-      setDocAiError(err instanceof Error ? err.message : 'Could not save encrypted key.');
-    } finally {
-      setVaultBusy(false);
-    }
-  }, [vaultKeyInput, vaultProviderInput]);
-
-  const handleUnlockCloudVault = useCallback(async () => {
-    setVaultBusy(true);
-    setDocAiError(null);
-    try {
-      const cfg = await loadKeyFromCloudYantraVault(vaultPassphrase);
-      if (cfg) {
-        await saveLocalEncryptedVault(cfg);
-        setVaultConfig(cfg);
-        setVaultPassphrase('');
-        setVaultSetupOpen(false);
-      }
-    } catch (err) {
-      setDocAiError(err instanceof Error ? err.message : 'Could not unlock Cloud Yantra Vault.');
-    } finally {
-      setVaultBusy(false);
-    }
-  }, [vaultPassphrase]);
+    setDocBusy(null);
+    setDocFileStatus('Supports .md, .txt, .docx, and 200+ page .pdf (Full Document)');
+  }, []);
 
   // Pass 1: Online-Only AI Semantic Scan via Vault + Kosh
   const handleScanDocument = useCallback(async () => {
@@ -1340,7 +1300,7 @@ export default function App() {
       return;
     }
     if (!vaultConfig) {
-      setVaultSetupOpen(true);
+      setKeyVaultModalOpen(true);
       setDocAiError('Connect your Yantra Vault or enter an API key to run the AI model.');
       return;
     }
@@ -1373,7 +1333,7 @@ export default function App() {
       return;
     }
     if (!vaultConfig) {
-      setVaultSetupOpen(true);
+      setKeyVaultModalOpen(true);
       setDocAiError('Connect your Yantra Vault or enter an API key to build the AI mindmap.');
       return;
     }
@@ -1435,8 +1395,7 @@ export default function App() {
             }
             return next;
           });
-          setDocModalOpen(false);
-          setDocStep('input');
+          closeDocModal();
           switchWorkbookTab(createdTabs[0]);
           setSyncStatus(`AI BUILT ${createdTabs.length} WORKBOOK TAB(S)`);
           return;
@@ -1483,8 +1442,7 @@ export default function App() {
       }
       s.layoutMode = 'radial';
       if (ctx) applyAutoLayout(ctx, s.nodes, s.palette, 'radial');
-      setDocModalOpen(false);
-      setDocStep('input');
+      closeDocModal();
       persistState(`AI BUILT (${generated.length} NODES)`);
       fitMapToViewport();
     } catch (err) {
@@ -1787,7 +1745,7 @@ export default function App() {
     if (!authReady && !offlineMode) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = document.activeElement?.tagName;
-      if (editingItem || tag === 'INPUT' || tag === 'TEXTAREA' || cloudModalOpen || docModalOpen || closeModalOpen || sketchModal.open) {
+      if (editingItem || tag === 'INPUT' || tag === 'TEXTAREA' || cloudModalOpen || docModalOpen || closeModalOpen || sketchModal.open || keyVaultModalOpen) {
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveLocalMM(); }
@@ -1927,6 +1885,13 @@ export default function App() {
 
           <button className="btn btn-ink" onClick={openCloudVaultModal}>
             ☁ {activeCloudProv === 'onedrive' ? 'OneDrive' : activeCloudProv === 'google-drive' ? 'Drive' : 'Sign In'}
+          </button>
+          <button
+            className="btn"
+            title={vaultConfig ? `Key Vault Unlocked (${vaultConfig.provider.toUpperCase()})` : 'Open Key Vault'}
+            onClick={() => setKeyVaultModalOpen(true)}
+          >
+            {vaultConfig ? '🔓 Vault' : '🔑 Vault'}
           </button>
 
           {/* Insert Menu */}
@@ -2348,11 +2313,11 @@ export default function App() {
 
       {/* Document-to-Mindmap Modal (Online-Only AI via Yantra Vault + Kosh) */}
       {docModalOpen && (
-        <div className="modal-backdrop" onClick={() => !docBusy && setDocModalOpen(false)}>
+        <div className="modal-backdrop" onClick={() => !docBusy && closeDocModal()}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <span className="modal-title">AI Document Import (Vault + Kosh)</span>
-              <button className="btn" disabled={Boolean(docBusy)} onClick={() => setDocModalOpen(false)}>✕</button>
+              <button className="btn" disabled={Boolean(docBusy)} onClick={closeDocModal}>✕</button>
             </div>
 
             {!isOnline && (
@@ -2363,101 +2328,24 @@ export default function App() {
               </div>
             )}
 
-            {/* Yantra Vault Key Connection Strip */}
+            {/* Clean Single-Line Yantra Key Vault Status Strip */}
             <div className="folder-bar" style={{ flexWrap: 'wrap', gap: 8 }}>
               <div>
-                <span className="file-meta">AI Credentials (Yantra Vault)</span>
-                <strong style={{ fontSize: 12 }}>
+                <span className="file-meta">AI Credentials (Yantra Key Vault)</span>
+                <strong style={{ fontSize: 12.5 }}>
                   {vaultConfig
-                    ? `🔓 Connected: ${vaultConfig.provider.toUpperCase()} Key`
-                    : '🔒 Vault Locked — Connect API Key to Run AI'}
+                    ? `🔓 Unlocked · ${vaultConfig.provider.toUpperCase()}`
+                    : '🔒 Vault Locked — Unlock Key Vault to Run AI'}
                 </strong>
               </div>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <button className="btn" onClick={() => setVaultSetupOpen((v) => !v)}>
-                  {vaultConfig ? 'Change Key' : 'Unlock Vault / Key'}
-                </button>
-                {vaultConfig && (
-                  <button
-                    className="btn"
-                    onClick={() => {
-                      clearLocalEncryptedVault();
-                      setVaultConfig(null);
-                    }}
-                  >
-                    Lock
-                  </button>
-                )}
-              </div>
+              <button className="btn btn-ink" onClick={() => setKeyVaultModalOpen(true)}>
+                {vaultConfig ? '🔑 Manage Vault' : '🔑 Unlock Key Vault'}
+              </button>
             </div>
-
-            {vaultSetupOpen && (
-              <div
-                style={{
-                  border: '1px solid var(--stone-border, #D5CBB8)',
-                  borderRadius: 8,
-                  padding: 10,
-                  background: 'var(--canvas-bg, #F3EFE6)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                }}
-              >
-                <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <input
-                    type="password"
-                    className="text-input"
-                    style={{ flex: 1, minWidth: 160 }}
-                    value={vaultPassphrase}
-                    onChange={(e) => setVaultPassphrase(e.target.value)}
-                    placeholder="Cloud .yantra-vault passphrase (optional)"
-                  />
-                  <button
-                    className="btn btn-ink"
-                    disabled={vaultBusy || !isOnline}
-                    onClick={() => void handleUnlockCloudVault()}
-                  >
-                    ☁ Load Cloud Vault
-                  </button>
-                </div>
-                <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <select
-                    className="palette-select"
-                    style={{ width: 130 }}
-                    value={vaultProviderInput}
-                    onChange={(e) => setVaultProviderInput(e.target.value as AIProviderId)}
-                  >
-                    <option value="openrouter">OpenRouter</option>
-                    <option value="gemini">Google Gemini</option>
-                    <option value="anthropic">Anthropic Claude</option>
-                    <option value="openai">OpenAI</option>
-                  </select>
-                  <input
-                    type="password"
-                    className="text-input"
-                    style={{ flex: 1, minWidth: 160 }}
-                    value={vaultKeyInput}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setVaultKeyInput(val);
-                      if (val.trim().length > 6) setVaultProviderInput(inferProviderFromKey(val));
-                    }}
-                    placeholder="Or paste API key (encrypted locally)…"
-                  />
-                  <button
-                    className="btn btn-primary"
-                    disabled={vaultBusy}
-                    onClick={() => void handleSaveVaultKey()}
-                  >
-                    Save Encrypted
-                  </button>
-                </div>
-              </div>
-            )}
 
             <div className="folder-bar">
               <div>
-                <span className="file-meta">Upload .md, .txt, .docx, or .pdf</span>
+                <span className="file-meta">Upload .md, .txt, .docx, or 200+ page .pdf</span>
                 <span className="file-meta" style={{ color: 'var(--graphite-ink)' }}>{docFileStatus}</span>
               </div>
               <button className="btn btn-ink" disabled={Boolean(docBusy)} onClick={() => docFileInputRef.current?.click()}>Choose File…</button>
@@ -2469,10 +2357,10 @@ export default function App() {
                 onChange={async (e) => {
                   const file = e.target.files?.[0];
                   if (!file) return;
-                  setDocFileStatus(`Reading ${file.name}...`);
+                  setDocFileStatus(`Reading ${file.name}…`);
                   setDocAiError(null);
                   try {
-                    const res = await readDocumentFileToMarkdown(file);
+                    const res = await readDocumentFileToMarkdown(file, (msg) => setDocFileStatus(msg));
                     setDocSourceText(res.text);
                     setDocFileStatus(res.summary);
                     setDocStep('input');
@@ -2538,7 +2426,7 @@ export default function App() {
                   placeholder="Paste document text or choose a .pdf / .docx / .md file above..."
                 />
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                  <button className="btn" disabled={Boolean(docBusy)} onClick={() => setDocModalOpen(false)}>Cancel</button>
+                  <button className="btn" disabled={Boolean(docBusy)} onClick={closeDocModal}>Cancel</button>
                   <button
                     className="btn btn-primary"
                     disabled={!isOnline || Boolean(docBusy)}
@@ -2594,6 +2482,15 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Dedicated Saar-Style Key Vault Modal */}
+      <KeyVaultModal
+        open={keyVaultModalOpen}
+        isOnline={isOnline}
+        vaultConfig={vaultConfig}
+        onVaultUpdated={(cfg) => setVaultConfig(cfg)}
+        onClose={() => setKeyVaultModalOpen(false)}
+      />
 
       {/* Unified Cloud Vault Modal (Google Drive + OneDrive via YantraAuth) */}
       {cloudModalOpen && (
@@ -2751,14 +2648,15 @@ export default function App() {
         />
       </div>
 
-      {/* Workbook Bottom Tab Strip */}
+      {/* Workbook Bottom Tab Strip (hidden while any modal is open to prevent overlap) */}
+      {!cloudModalOpen && !docModalOpen && !closeModalOpen && !sketchModal.open && !keyVaultModalOpen && (
       <div
         onClick={(e) => e.stopPropagation()}
         style={{
           position: 'fixed',
           left: 14,
           bottom: 48,
-          zIndex: 2500,
+          zIndex: 1200,
           display: 'flex',
           alignItems: 'center',
           gap: 6,
@@ -2814,9 +2712,10 @@ export default function App() {
           </button>
         )}
       </div>
+      )}
 
       {/* Hidden Artifacts Restore Tray */}
-      {hiddenTrayOpen && hiddenArtifactIds.length > 0 && (
+      {hiddenTrayOpen && hiddenArtifactIds.length > 0 && !cloudModalOpen && !docModalOpen && !closeModalOpen && !sketchModal.open && !keyVaultModalOpen && (
         <div
           onClick={(e) => e.stopPropagation()}
           style={{

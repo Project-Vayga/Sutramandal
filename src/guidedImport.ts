@@ -105,12 +105,12 @@ function normalizePageMarkers(rawText: string): string {
     .replace(/\f/g, '\n[Page Break]\n');
 }
 
-function chunkDocument(text: string, maxChunkChars = 28000, maxChunks = 6): string[] {
+function chunkDocument(text: string, maxChunkChars = 36000): string[] {
   const normalized = normalizePageMarkers(text);
   if (normalized.length <= maxChunkChars) return [normalized];
   const chunks: string[] = [];
   let cursor = 0;
-  while (cursor < normalized.length && chunks.length < maxChunks) {
+  while (cursor < normalized.length) {
     let end = Math.min(cursor + maxChunkChars, normalized.length);
     if (end < normalized.length) {
       const breakAt = normalized.lastIndexOf('\n\n', end);
