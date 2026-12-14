@@ -366,7 +366,7 @@ export default function App() {
   // Tab close confirmation safeguard state
   const [pendingCloseTab, setPendingCloseTab] = useState<WorkbookTab | null>(null);
 
-  // Multi-map Workbook Tabs (bottom tab bar)
+  // Multi-map Workbook Tabs (bottom tab bar) — backed by workbookTabsRef for synchronous, race-free switching
   const [workbookTabs, setWorkbookTabs] = useState<WorkbookTab[]>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY_WORKBOOK);
@@ -380,6 +380,16 @@ export default function App() {
     const init = stateRef.current;
     return [{ id: init.mapId, title: init.mapTitle || 'Main Map', mm: serializeMindmapToMM(init) }];
   });
+  const workbookTabsRef = useRef<WorkbookTab[]>(workbookTabs);
+  const commitWorkbookTabs = useCallback((nextTabs: WorkbookTab[]) => {
+    workbookTabsRef.current = nextTabs;
+    setWorkbookTabs(nextTabs);
+    try {
+      localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(nextTabs));
+    } catch {
+      // ignore
+    }
+  }, []);
   const [activeTabId, setActiveTabId] = useState<string>(() => stateRef.current.mapId);
 
   // Offline / Cloud Sync dirty indicator
@@ -608,22 +618,16 @@ export default function App() {
           STORAGE_KEY_META,
           JSON.stringify({ mapId: s.mapId, palette: s.palette })
         );
-        setWorkbookTabs((prev) => {
-          const exists = prev.some((t) => t.id === s.mapId);
-          const next = exists
-            ? prev.map((t) =>
-                t.id === s.mapId
-                  ? { ...t, title: s.mapTitle || 'Main Map', mm, cloudFileId: s.cloudFileId, cloudFileName: s.cloudFileName }
-                  : t
-              )
-            : [...prev, { id: s.mapId, title: s.mapTitle || 'Main Map', mm, cloudFileId: s.cloudFileId, cloudFileName: s.cloudFileName }];
-          try {
-            localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(next));
-          } catch {
-            // ignore
-          }
-          return next;
-        });
+        const prevTabs = workbookTabsRef.current;
+        const exists = prevTabs.some((t) => t.id === s.mapId);
+        const nextTabs = exists
+          ? prevTabs.map((t) =>
+              t.id === s.mapId
+                ? { ...t, title: s.mapTitle || 'Main Map', mm, cloudFileId: s.cloudFileId, cloudFileName: s.cloudFileName }
+                : t
+            )
+          : [...prevTabs, { id: s.mapId, title: s.mapTitle || 'Main Map', mm, cloudFileId: s.cloudFileId, cloudFileName: s.cloudFileName }];
+        commitWorkbookTabs(nextTabs);
         setCloudDirty(true);
       } catch {
         // ignore storage quota issues
@@ -632,7 +636,7 @@ export default function App() {
       else setSyncStatus('CACHED IN BROWSER');
       bumpUi();
     },
-    [bumpUi]
+    [bumpUi, commitWorkbookTabs]
   );
 
   const archiveToRecents = useCallback(() => {
@@ -785,11 +789,15 @@ export default function App() {
     }
   }, [docModalOpen, cloudModalOpen, closeModalOpen, keyVaultModalOpen, sketchModal.open, pendingCloseTab]);
 
-  // Close dropdowns on outside click
+  // Close dropdowns only when pointerdown occurs outside any .dropdown container
   useEffect(() => {
-    const close = () => setOpenDropdown(null);
-    window.addEventListener('click', close);
-    return () => window.removeEventListener('click', close);
+    const handleDocPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest('.dropdown')) return;
+      setOpenDropdown(null);
+    };
+    document.addEventListener('pointerdown', handleDocPointerDown);
+    return () => document.removeEventListener('pointerdown', handleDocPointerDown);
   }, []);
 
   // Coordinate helpers
@@ -1391,13 +1399,8 @@ export default function App() {
     setDetailPopoverNodeId(null);
     const freshMM = serializeMMWithHidden(s, []);
     const freshTabs: WorkbookTab[] = [{ id: s.mapId, title: s.mapTitle, mm: freshMM }];
-    setWorkbookTabs(freshTabs);
+    commitWorkbookTabs(freshTabs);
     setActiveTabId(s.mapId);
-    try {
-      localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(freshTabs));
-    } catch {
-      // ignore
-    }
     setCloseModalOpen(false);
     persistState('NEW WORKSPACE');
     scheduleRender();
@@ -1468,10 +1471,9 @@ export default function App() {
               }
             : t
         );
-        setWorkbookTabs(loadedTabs);
+        commitWorkbookTabs(loadedTabs);
         setActiveTabId(targetTab.id);
         try {
-          localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(loadedTabs));
           localStorage.setItem(STORAGE_KEY_MM, targetTab.mm);
           localStorage.setItem(
             STORAGE_KEY_META,
@@ -1539,13 +1541,8 @@ export default function App() {
         cloudFileId: s.cloudFileId,
         cloudFileName: fileName,
       };
-      setWorkbookTabs([singleTab]);
+      commitWorkbookTabs([singleTab]);
       setActiveTabId(s.mapId);
-      try {
-        localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify([singleTab]));
-      } catch {
-        // ignore
-      }
       persistState(`LOADED: ${fileName}`);
       fitMapToViewport();
     },
@@ -1664,24 +1661,20 @@ export default function App() {
       const s = stateRef.current;
       const prevTabId = s.mapId;
       const prevTabTitle = s.mapTitle;
-      if (tab.id === prevTabId) return;
+      const latestTabs = workbookTabsRef.current;
+      const targetTab = latestTabs.find((t) => t.id === tab.id) || tab;
 
-      // Capture outgoing tab snapshot BEFORE mutating stateRef.current (avoids React async updater race)
-      const outgoingMM = serializeMMWithHidden(s, hiddenArtifactIdsRef.current);
-      setWorkbookTabs((prev) => {
-        const next = prev.map((t) =>
+      if (targetTab.id !== prevTabId) {
+        const outgoingMM = serializeMMWithHidden(s, hiddenArtifactIdsRef.current);
+        const syncedTabs = latestTabs.map((t) =>
           t.id === prevTabId
             ? { ...t, title: prevTabTitle || t.title, mm: outgoingMM }
             : t
         );
-        try {
-          localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(next));
-        } catch {
-          // ignore
-        }
-        return next;
-      });
-      const parsed = parseMMString(tab.mm, s.palette);
+        commitWorkbookTabs(syncedTabs);
+      }
+
+      const parsed = parseMMString(targetTab.mm, s.palette);
       if (parsed) {
         s.mapId = tab.id;
         s.nodes = parsed.nodes;
@@ -1714,7 +1707,7 @@ export default function App() {
         fitMapToViewport();
       }
     },
-    [bumpUi, fitMapToViewport, updateHiddenArtifacts]
+    [bumpUi, commitWorkbookTabs, fitMapToViewport, updateHiddenArtifacts]
   );
 
   const archiveTabToRecents = useCallback((tab: WorkbookTab) => {
@@ -1757,20 +1750,16 @@ export default function App() {
 
   const closeWorkbookTab = useCallback(
     (tabId: string) => {
-      const targetTab = workbookTabs.find((t) => t.id === tabId);
+      const currentTabs = workbookTabsRef.current;
+      const targetTab = currentTabs.find((t) => t.id === tabId);
       if (targetTab) archiveTabToRecents(targetTab);
-      if (workbookTabs.length <= 1) {
+      if (currentTabs.length <= 1) {
         startBlankMap();
         return;
       }
-      const idx = workbookTabs.findIndex((t) => t.id === tabId);
-      const remaining = workbookTabs.filter((t) => t.id !== tabId);
-      setWorkbookTabs(remaining);
-      try {
-        localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(remaining));
-      } catch {
-        // ignore
-      }
+      const idx = currentTabs.findIndex((t) => t.id === tabId);
+      const remaining = currentTabs.filter((t) => t.id !== tabId);
+      commitWorkbookTabs(remaining);
       if (activeTabId === tabId && remaining.length > 0) {
         const fallback = remaining[Math.max(0, idx - 1)] || remaining[0];
         const s = stateRef.current;
@@ -1797,7 +1786,7 @@ export default function App() {
         }
       }
     },
-    [activeTabId, archiveTabToRecents, fitMapToViewport, startBlankMap, updateHiddenArtifacts, workbookTabs]
+    [activeTabId, archiveTabToRecents, commitWorkbookTabs, fitMapToViewport, startBlankMap, updateHiddenArtifacts]
   );
 
   const addNewWorkbookTab = useCallback(() => {
@@ -1816,17 +1805,9 @@ export default function App() {
     };
     const mm = serializeMMWithHidden(blankState, []);
     const newTab: WorkbookTab = { id: newId, title: blankState.mapTitle, mm };
-    setWorkbookTabs((prev) => {
-      const next = [...prev, newTab];
-      try {
-        localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    commitWorkbookTabs([...workbookTabsRef.current, newTab]);
     switchWorkbookTab(newTab);
-  }, [switchWorkbookTab, workbookTabs.length]);
+  }, [commitWorkbookTabs, switchWorkbookTab]);
 
   const handleStopImport = useCallback(() => {
     if (importAbortRef.current) {
@@ -2255,7 +2236,7 @@ export default function App() {
             mapId: tabId,
             mapTitle: topic,
             mapSubtitle: `AI Extracted (${nodes.length} nodes · ${docMaxDepth} levels)`,
-            layoutMode: 'radial',
+            layoutMode: 'manual',
             nodes,
             stickies: [],
             sketches: [],
@@ -2266,7 +2247,8 @@ export default function App() {
         }
 
         if (createdTabs.length > 0) {
-          const existingTitles = new Set(workbookTabs.map((t) => t.title.trim().toLowerCase()));
+          const currentTabs = workbookTabsRef.current;
+          const existingTitles = new Set(currentTabs.map((t) => t.title.trim().toLowerCase()));
           const hasCollision = createdTabs.some((ct) => existingTitles.has(ct.title.trim().toLowerCase()));
           let replaceExisting = false;
           if (hasCollision) {
@@ -2275,7 +2257,7 @@ export default function App() {
             );
           }
 
-          let nextTabs = [...workbookTabs];
+          let nextTabs = [...currentTabs];
           const finalCreated: WorkbookTab[] = [];
 
           for (const ct of createdTabs) {
@@ -2318,12 +2300,7 @@ export default function App() {
             }
           }
 
-          setWorkbookTabs(nextTabs);
-          try {
-            localStorage.setItem(STORAGE_KEY_WORKBOOK, JSON.stringify(nextTabs));
-          } catch {
-            // ignore
-          }
+          commitWorkbookTabs(nextTabs);
           closeDocModal();
           switchWorkbookTab(finalCreated[0]);
           setSyncStatus(`AI BUILT ${finalCreated.length} WORKBOOK TAB(S)`);
@@ -2370,8 +2347,8 @@ export default function App() {
         s.cloudFileName = null;
         updateHiddenArtifacts([]);
       }
-      s.layoutMode = 'radial';
       if (ctx) applyAutoLayout(ctx, s.nodes, s.palette, 'radial');
+      s.layoutMode = 'manual';
       closeDocModal();
       persistState(`AI BUILT (${generated.length} NODES)`);
       fitMapToViewport();
@@ -2580,6 +2557,9 @@ export default function App() {
         pushHistory();
         isDraggingRef.current = true;
         s.contextBarHidden = true;
+        if (candidateRef.current.type === 'node') {
+          s.layoutMode = 'manual';
+        }
       }
       if (isDraggingRef.current) {
         const world = screenToWorld(e.clientX, e.clientY);
@@ -2871,23 +2851,23 @@ export default function App() {
           style={{
             display: 'flex',
             alignItems: 'center',
+            flexWrap: 'wrap',
             gap: 5,
-            overflowX: 'auto',
+            overflow: 'visible',
             maxWidth: '100%',
             flexShrink: 1,
-            scrollbarWidth: 'none',
           }}
         >
           {/* File Menu */}
           <div className="dropdown">
             <button
               className="btn"
-              onClick={() => setOpenDropdown(openDropdown === 'file' ? null : 'file')}
+              onClick={(e) => { e.stopPropagation(); setOpenDropdown((prev) => (prev === 'file' ? null : 'file')); }}
             >
               File ▾
             </button>
             {openDropdown === 'file' && (
-              <div className="dropdown-menu">
+              <div className="dropdown-menu" onClick={(e) => e.stopPropagation()}>
                 <button className="dropdown-item" onClick={() => { setOpenDropdown(null); if (window.confirm('Start a new map? Current map is archived in Recents.')) startBlankMap(); }}>
                   <span>New Map</span><span>New</span>
                 </button>
@@ -2938,12 +2918,12 @@ export default function App() {
           <div className="dropdown">
             <button
               className="btn"
-              onClick={() => setOpenDropdown(openDropdown === 'insert' ? null : 'insert')}
+              onClick={(e) => { e.stopPropagation(); setOpenDropdown((prev) => (prev === 'insert' ? null : 'insert')); }}
             >
               + Insert ▾
             </button>
             {openDropdown === 'insert' && (
-              <div className="dropdown-menu">
+              <div className="dropdown-menu" onClick={(e) => e.stopPropagation()}>
                 <button className="dropdown-item" onClick={addChildNode}><span>Add Child Node</span><span>Tab</span></button>
                 <button className="dropdown-item" onClick={addSiblingNode}><span>Add Sibling Node</span><span>Enter</span></button>
                 <div className="dropdown-divider" />
@@ -2960,12 +2940,12 @@ export default function App() {
           <div className="dropdown">
             <button
               className="btn"
-              onClick={() => setOpenDropdown(openDropdown === 'layout' ? null : 'layout')}
+              onClick={(e) => { e.stopPropagation(); setOpenDropdown((prev) => (prev === 'layout' ? null : 'layout')); }}
             >
               Layout ▾
             </button>
             {openDropdown === 'layout' && (
-              <div className="dropdown-menu">
+              <div className="dropdown-menu" onClick={(e) => e.stopPropagation()}>
                 <button className="dropdown-item" onClick={() => selectLayoutMode('manual')}><span>Manual Freeform</span><span>Free</span></button>
                 <button className="dropdown-item" onClick={() => selectLayoutMode('radial')}><span>Auto: Radial</span><span>Balanced</span></button>
                 <button className="dropdown-item" onClick={() => selectLayoutMode('right-tree')}><span>Auto: Right Tree</span><span>Tree</span></button>
@@ -2981,12 +2961,12 @@ export default function App() {
             <button
               className="btn"
               title="Fold or unfold map branches by hierarchy depth"
-              onClick={() => setOpenDropdown(openDropdown === 'fold' ? null : 'fold')}
+              onClick={(e) => { e.stopPropagation(); setOpenDropdown((prev) => (prev === 'fold' ? null : 'fold')); }}
             >
               Fold ▾
             </button>
             {openDropdown === 'fold' && (
-              <div className="dropdown-menu">
+              <div className="dropdown-menu" onClick={(e) => e.stopPropagation()}>
                 <button className="dropdown-item" onClick={() => foldMapToDepth(1)}><span>Level 1 Only (Executive)</span><span>L1</span></button>
                 <button className="dropdown-item" onClick={() => foldMapToDepth(2)}><span>Fold to 2 Levels</span><span>L1–L2</span></button>
                 <button className="dropdown-item" onClick={() => foldMapToDepth(3)}><span>Unfold to 3 Levels</span><span>L1–L3</span></button>
@@ -3022,12 +3002,12 @@ export default function App() {
           <div className="dropdown">
             <button
               className="btn"
-              onClick={() => setOpenDropdown(openDropdown === 'style' ? null : 'style')}
+              onClick={(e) => { e.stopPropagation(); setOpenDropdown((prev) => (prev === 'style' ? null : 'style')); }}
             >
               Style ▾
             </button>
             {openDropdown === 'style' && (
-              <div className="dropdown-menu dropdown-menu-right style-popover">
+              <div className="dropdown-menu dropdown-menu-right style-popover" onClick={(e) => e.stopPropagation()}>
                 <div className="popover-section">
                   <span className="popover-label">Canvas Theme (7 Palettes)</span>
                   <select
@@ -3179,12 +3159,12 @@ export default function App() {
           <div className="dropdown">
             <button
               className="btn btn-primary"
-              onClick={() => setOpenDropdown(openDropdown === 'export' ? null : 'export')}
+              onClick={(e) => { e.stopPropagation(); setOpenDropdown((prev) => (prev === 'export' ? null : 'export')); }}
             >
               Export ▾
             </button>
             {openDropdown === 'export' && (
-              <div className="dropdown-menu dropdown-menu-right">
+              <div className="dropdown-menu dropdown-menu-right" onClick={(e) => e.stopPropagation()}>
                 <button className="dropdown-item" onClick={async () => { setOpenDropdown(null); const ctx = canvasRef.current?.getContext('2d'); if (ctx) { await exportSinglePagePDF(ctx, s); setSyncStatus('PDF EXPORTED'); } }}>
                   <span>PDF (Single-Page Map)</span><span>.pdf</span>
                 </button>
