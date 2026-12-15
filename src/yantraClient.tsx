@@ -1,12 +1,19 @@
 import React from 'react';
 import {
   ByodStorage,
+  createYantraMediaStore,
+  createYantraTaskRunner,
   loadRemoteOAuthConfig,
   VaultManager,
   YantraAuth,
   YantraModelAPI,
   type ModelSpec,
+  type ProviderWalletState,
+  type RoutingGoal,
+  type WalletLedgerEntry,
 } from '@project-yantra/yantra-sdk';
+
+export type { ProviderWalletState, RoutingGoal, WalletLedgerEntry };
 
 export const REMOTE_OAUTH_CONFIG_URL =
   'https://project-yantra.github.io/yantra-sdk/oauth-config.json';
@@ -27,10 +34,79 @@ export const yantraStorage = new ByodStorage(yantraAuth);
 export const yantraVault = new VaultManager(
   yantraAuth,
   yantraStorage,
-  KOSH_CATALOG_URL
+  KOSH_CATALOG_URL,
+  'mandala_cache'
 );
 
 export const yantraModelApi = new YantraModelAPI(yantraVault);
+
+const mandalaMediaStore = createYantraMediaStore({ dbName: 'mandala_media_blobs_v1' });
+
+export const mandalaTaskRunner = createYantraTaskRunner({
+  vaultManager: yantraVault,
+  mediaStore: mandalaMediaStore,
+  appId: 'mandala',
+});
+
+const MANDALA_GOAL_KEY = 'mandala_processing_goal_v1';
+
+export function loadMandalaProcessingGoal(): RoutingGoal {
+  try {
+    const saved = localStorage.getItem(MANDALA_GOAL_KEY);
+    if (saved === 'cheapest' || saved === 'fastest' || saved === 'best_quality') {
+      return saved;
+    }
+  } catch {
+    // ignore storage read errors
+  }
+  return 'cheapest';
+}
+
+export function saveMandalaProcessingGoal(goal: RoutingGoal): void {
+  try {
+    localStorage.setItem(MANDALA_GOAL_KEY, goal);
+  } catch {
+    // ignore storage write errors
+  }
+}
+
+export function getMandalaWalletSummary() {
+  return yantraVault.getWalletSummary();
+}
+
+export function getMandalaProviderWallets(): Record<string, ProviderWalletState> {
+  return yantraVault.getProviderWallets();
+}
+
+export function getMandalaWalletLedger(limit = 6): WalletLedgerEntry[] {
+  return yantraVault.listWalletLedger(limit);
+}
+
+export async function refreshMandalaOpenRouterWallet(): Promise<ProviderWalletState | null> {
+  return yantraVault.refreshOpenRouterWallet('openrouter');
+}
+
+export async function runMandalaSynthesize(params: {
+  systemPrompt: string;
+  userContent: string;
+  preferredModelId?: string;
+  goal?: RoutingGoal;
+  signal?: AbortSignal;
+}): Promise<{ text: string; displayLabel: string; actualCostUsd?: number }> {
+  const goal = params.goal || loadMandalaProcessingGoal();
+  const res = await mandalaTaskRunner.synthesize({
+    systemPrompt: params.systemPrompt,
+    userContent: params.userContent,
+    preferredModelId: params.preferredModelId,
+    goal,
+    signal: params.signal,
+  });
+  return {
+    text: res.data.markdownText,
+    displayLabel: res.displayLabel,
+    actualCostUsd: res.actualCostUsd,
+  };
+}
 
 export type MandalaStage = 'scan' | 'synthesize';
 

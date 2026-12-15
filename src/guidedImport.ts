@@ -1,7 +1,7 @@
 import { normalizeNode } from './layoutEngine';
 import { getPalette } from './palettes';
 import type { MindmapNode, PaletteKey } from './types';
-import { yantraModelApi, yantraVault } from './yantraClient';
+import { loadMandalaProcessingGoal, runMandalaSynthesize, yantraVault } from './yantraClient';
 
 export interface ScannedSectionMatch {
   id: string;
@@ -117,10 +117,11 @@ async function runMandalaModel(
   externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
   try {
-    const res = await yantraModelApi.generateWithMeta({
-      modelCatalogId,
+    const res = await runMandalaSynthesize({
+      preferredModelId: modelCatalogId,
       systemPrompt,
-      userPrompt,
+      userContent: userPrompt,
+      goal: loadMandalaProcessingGoal(),
       signal: controller.signal,
     });
     return res.text;
